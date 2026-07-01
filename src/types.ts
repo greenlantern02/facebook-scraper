@@ -93,7 +93,12 @@ export interface CaptureProgress {
 
 /** Runtime messages passed between popup / content script / background. */
 export type ExtensionMessage =
-  | { type: 'start-capture'; settings: CaptureSettings }
+  | {
+      type: 'start-capture';
+      settings: CaptureSettings;
+      /** postIds already stored, so the content script can stop scrolling early on a refresh. */
+      knownPostIds?: string[];
+    }
   | { type: 'cancel-capture' }
   | { type: 'capture-progress'; progress: CaptureProgress }
   | { type: 'raw-post'; post: RawPost }

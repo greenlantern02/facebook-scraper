@@ -1,0 +1,153 @@
+import type { FieldConfidence } from '../types';
+
+export type RentPeriod = 'month' | 'week' | 'day';
+
+export interface RentResult {
+  rent: FieldConfidence<number>;
+  rentPeriod: FieldConfidence<RentPeriod>;
+}
+
+// Range handling: when a rent is written as a range ($1200-1400) we report the
+// LOWER bound. Rationale: for an apartment hunter the lower number is the
+// realistic entry price to filter/sort on, and it never over-promises budget.
+
+const RENT_KEYWORDS = /\b(rent|asking|price|budget|monthly)\b/i;
+
+/** Turn a raw money token ("1,200", "1.2k", "1200") into a number, or null. */
+function parseAmount(digits: string, kSuffix: boolean): number | null {
+  const cleaned = digits.replace(/,/g, '');
+  let n = Number.parseFloat(cleaned);
+  if (!Number.isFinite(n)) return null;
+  if (kSuffix) n *= 1000;
+  n = Math.round(n);
+  return n;
+}
+
+/** Rent values outside this band are almost certainly not a rent figure.
+ *  Lower bound is loose because daily/weekly rates ($85/day) are legitimate. */
+function plausibleRent(n: number): boolean {
+  return n >= 40 && n <= 100000;
+}
+
+function detectPeriod(text: string): FieldConfidence<RentPeriod> {
+  if (/(\/\s?wk\b|\/\s?week\b|per week|weekly|a week)/i.test(text)) {
+    const m = text.match(/(\/\s?wk\b|\/\s?week\b|per week|weekly|a week)/i);
+    return { value: 'week', confidence: 'high', matchedText: m?.[0]?.trim() };
+  }
+  if (/(\/\s?day\b|per day|per night|nightly|a day|a night)/i.test(text)) {
+    const m = text.match(/(\/\s?day\b|per day|per night|nightly|a day|a night)/i);
+    return { value: 'day', confidence: 'high', matchedText: m?.[0]?.trim() };
+  }
+  if (/(\/\s?mo\b|\/\s?month\b|per month|monthly|a month)/i.test(text)) {
+    const m = text.match(/(\/\s?mo\b|\/\s?month\b|per month|monthly|a month)/i);
+    return { value: 'month', confidence: 'high', matchedText: m?.[0]?.trim() };
+  }
+  // Nothing stated: assume monthly (the overwhelmingly common case) but flag it low.
+  return { value: 'month', confidence: 'low' };
+}
+
+interface Candidate {
+  value: number;
+  confidence: 'high' | 'medium' | 'low';
+  matchedText: string;
+}
+
+const AMOUNT = '(\\d[\\d,]*(?:\\.\\d+)?)\\s?(k)?';
+
+export function extractRent(text: string): RentResult {
+  const rentPeriod = detectPeriod(text);
+  const candidates: Candidate[] = [];
+
+  // Phone-number regions, so bare-number matching can steer clear of them.
+  const phoneRanges: Array<[number, number]> = [];
+  const phoneScan = /(?:\+?1[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}/g;
+  for (const pm of text.matchAll(phoneScan)) {
+    phoneRanges.push([pm.index ?? 0, (pm.index ?? 0) + pm[0].length]);
+  }
+
+  // 1. Ranges: "$1200-1400", "$1200 to $1400", "1800-2000/mo". Take lower bound.
+  const rangeRe = new RegExp(
+    `(\\$)?\\s?${AMOUNT}\\s?(?:-|–|to)\\s?(\\$)?\\s?${AMOUNT}\\s?(?:/?\\s?(?:per\\s)?(mo|month|wk|week|day|night)s?\\b)?`,
+    'gi',
+  );
+  for (const m of text.matchAll(rangeRe)) {
+    const hasDollar = Boolean(m[1] || m[4]);
+    const hasPeriod = Boolean(m[7]);
+    const lower = parseAmount(m[2], Boolean(m[3]));
+    const upper = parseAmount(m[5], Boolean(m[6]));
+    if (lower === null || upper === null) continue;
+    if (!plausibleRent(lower) || !plausibleRent(upper)) continue;
+    if (upper < lower) continue;
+    // A bare "555-1234" looking like a phone number: require $, period, or rent context.
+    const hasContext = hasDollar || hasPeriod || RENT_KEYWORDS.test(text);
+    if (!hasContext) continue;
+    candidates.push({
+      value: lower,
+      confidence: hasDollar || hasPeriod ? 'high' : 'medium',
+      matchedText: m[0].trim(),
+    });
+  }
+
+  // 2. Amount followed by a period suffix: "1200/mo", "1.2k/month", "1200 per month".
+  const periodRe = new RegExp(
+    `(\\$)?\\s?${AMOUNT}\\s?(?:/|\\s)?\\s?(?:per\\s)?(mo|month|wk|week|day|night)s?\\b`,
+    'gi',
+  );
+  for (const m of text.matchAll(periodRe)) {
+    const val = parseAmount(m[2], Boolean(m[3]));
+    if (val === null || !plausibleRent(val)) continue;
+    candidates.push({ value: val, confidence: 'high', matchedText: m[0].trim() });
+  }
+
+  // 3. Dollar-sign amounts: "$1,200", "$1.2k", "$1200".
+  const dollarRe = new RegExp(`\\$\\s?${AMOUNT}`, 'gi');
+  for (const m of text.matchAll(dollarRe)) {
+    const val = parseAmount(m[1], Boolean(m[2]));
+    if (val === null || !plausibleRent(val)) continue;
+    candidates.push({ value: val, confidence: 'high', matchedText: m[0].trim() });
+  }
+
+  // 4. Rent keyword directly followed by a number: "rent: 1200", "rent is 1200".
+  const keywordRe = new RegExp(
+    `\\b(rent|asking|price|budget)\\b[:\\s]*(?:is\\s|of\\s|=\\s?)?(\\$)?\\s?${AMOUNT}`,
+    'gi',
+  );
+  for (const m of text.matchAll(keywordRe)) {
+    const val = parseAmount(m[3], Boolean(m[4]));
+    if (val === null || !plausibleRent(val)) continue;
+    candidates.push({ value: val, confidence: m[2] ? 'high' : 'medium', matchedText: m[0].trim() });
+  }
+
+  // 5. Bare number, only when rent context exists nearby. Reject phone/zip shapes.
+  if (RENT_KEYWORDS.test(text)) {
+    const bareRe = /(?<![\d.$-])(\d{3,5})(?![\d.-])/g;
+    for (const m of text.matchAll(bareRe)) {
+      const idx = m.index ?? 0;
+      // Inside a phone number? skip.
+      if (phoneRanges.some(([s, e]) => idx >= s && idx < e)) continue;
+      // Followed by another digit group (space/dot/dash separated) => phone-like, skip.
+      if (/^[\s.\-]\d{3}/.test(text.slice(idx + m[1].length))) continue;
+      const val = parseAmount(m[1], false);
+      if (val === null || !plausibleRent(val)) continue;
+      // Skip values in the US-zip band; also implausible as rent.
+      if (val > 20000) continue;
+      candidates.push({ value: val, confidence: 'low', matchedText: m[1] });
+    }
+  }
+
+  const rank = { high: 3, medium: 2, low: 1 };
+  candidates.sort((a, b) => rank[b.confidence] - rank[a.confidence]);
+  const best = candidates[0];
+
+  const rent: FieldConfidence<number> = best
+    ? { value: best.value, confidence: best.confidence, matchedText: best.matchedText }
+    : { value: null, confidence: 'low' };
+
+  // A period with no rent to attach it to is noise — only keep an inferred
+  // default period when we actually found a rent figure.
+  if (rent.value === null && rentPeriod.confidence !== 'high') {
+    rentPeriod.value = null;
+  }
+
+  return { rent, rentPeriod };
+}

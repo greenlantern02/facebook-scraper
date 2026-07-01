@@ -6,9 +6,11 @@ import type {
   LastRunSummary,
 } from '@/src/types';
 import { db, getCityBias, setCityBias } from '@/src/db';
+import { reverseGeocode } from '@/src/geocode';
 import './App.css';
 
 const GROUP_URL_KEY = 'groupUrl';
+const FB_GROUP_URL_RE = /^https:\/\/(www\.|m\.)?facebook\.com\/groups\/[^/?#]+/i;
 
 type Preset = '24h' | '3d' | '7d' | '30d' | 'custom';
 
@@ -47,7 +49,10 @@ function App() {
   const [starting, setStarting] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [groupUrl, setGroupUrl] = useState('');
+  const [groupUrlDetected, setGroupUrlDetected] = useState(false);
   const [cityBias, setCityBiasField] = useState('');
+  const [locating, setLocating] = useState(false);
+  const [locateError, setLocateError] = useState<string | null>(null);
 
   useEffect(() => {
     const msg: ExtensionMessage = { type: 'get-last-run-summary' };
@@ -56,14 +61,60 @@ function App() {
       .then((res) => setLastRun((res as LastRunSummary | null) ?? null))
       .catch(() => setLastRun(null));
 
-    db.settings
-      .get(GROUP_URL_KEY)
-      .then((entry) => setGroupUrl((entry?.value as string | undefined) ?? ''))
-      .catch(() => {});
+    (async () => {
+      // If the tab the popup was opened from is a Facebook group page, use it
+      // as the target group and remember it — no need to paste a URL in by hand.
+      try {
+        const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+        if (tab?.url && FB_GROUP_URL_RE.test(tab.url)) {
+          setGroupUrl(tab.url);
+          setGroupUrlDetected(true);
+          await db.settings.put({ key: GROUP_URL_KEY, value: tab.url });
+          return;
+        }
+      } catch {
+        // tabs.query can fail in odd contexts (e.g. no active tab yet); fall
+        // through to whatever was previously saved.
+      }
+      const entry = await db.settings.get(GROUP_URL_KEY);
+      setGroupUrl((entry?.value as string | undefined) ?? '');
+    })();
+
     getCityBias()
       .then((city) => setCityBiasField(city ?? ''))
       .catch(() => {});
   }, []);
+
+  function handleUseCurrentLocation() {
+    setLocateError(null);
+    if (!('geolocation' in navigator)) {
+      setLocateError('Geolocation is not available in this browser.');
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const result = await reverseGeocode(pos.coords.latitude, pos.coords.longitude);
+          if (!result) {
+            setLocateError("Couldn't resolve a city for your current location.");
+            return;
+          }
+          setCityBiasField(result.label);
+          await setCityBias(result.label);
+        } catch {
+          setLocateError('Reverse geocoding failed — try again in a moment.');
+        } finally {
+          setLocating(false);
+        }
+      },
+      (err) => {
+        setLocating(false);
+        setLocateError(err.message || 'Location permission denied.');
+      },
+      { timeout: 10000 },
+    );
+  }
 
   function computeCutoffTime(): number | null {
     if (preset === 'custom') {
@@ -209,22 +260,39 @@ function App() {
         </button>
         {showSettings && (
           <div className="settings-body">
-            <label className="field-label">Facebook group URL</label>
+            <label className="field-label">
+              Facebook group URL
+              {groupUrlDetected && <span className="detected-tag"> · detected from current tab</span>}
+            </label>
             <input
               type="text"
               className="text-input"
               placeholder="https://www.facebook.com/groups/…"
               value={groupUrl}
-              onChange={(e) => setGroupUrl(e.target.value)}
+              onChange={(e) => {
+                setGroupUrl(e.target.value);
+                setGroupUrlDetected(false);
+              }}
             />
             <label className="field-label">City bias (geocoding)</label>
-            <input
-              type="text"
-              className="text-input"
-              placeholder="e.g. a city name to prefer"
-              value={cityBias}
-              onChange={(e) => setCityBiasField(e.target.value)}
-            />
+            <div className="field-row">
+              <input
+                type="text"
+                className="text-input"
+                placeholder="e.g. Monterrey"
+                value={cityBias}
+                onChange={(e) => setCityBiasField(e.target.value)}
+              />
+              <button
+                type="button"
+                className="secondary"
+                onClick={handleUseCurrentLocation}
+                disabled={locating}
+              >
+                {locating ? 'Locating…' : 'Use current location'}
+              </button>
+            </div>
+            {locateError && <div className="field-error">{locateError}</div>}
             <button
               type="button"
               className="secondary"

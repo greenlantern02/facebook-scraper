@@ -158,6 +158,7 @@ async function handleRawPost(post: RawPost): Promise<void> {
     geocode,
     overrides: {},
     status: 'new',
+    favorite: false,
     capturedAt: now,
     updatedAt: now,
   };

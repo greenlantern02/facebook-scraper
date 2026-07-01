@@ -1,4 +1,23 @@
-import type { ListingRecord, ConfidenceLevel } from '@/src/types';
+import type { ListingRecord, ConfidenceLevel, SearchCenter } from '@/src/types';
+
+/** Great-circle distance between two points, in kilometers. */
+export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+/** Distance from the current search center, or null if there's no center or no position. */
+export function distanceFromCenterKm(listing: ListingRecord, center: SearchCenter | null): number | null {
+  if (!center) return null;
+  const e = getEffective(listing);
+  if (e.lat == null || e.lon == null) return null;
+  return haversineKm(center.lat, center.lon, e.lat, e.lon);
+}
 
 /** A listing merged with its manual overrides — overrides always win. */
 export interface EffectiveListing {
@@ -38,7 +57,7 @@ export function needsReview(listing: ListingRecord): boolean {
   return fields.some((f) => f.confidence === 'low' && f.value !== null);
 }
 
-export type SortKey = 'newest' | 'cheapest';
+export type SortKey = 'newest' | 'cheapest' | 'nearest';
 
 export interface FilterState {
   minRent: number | null;
@@ -50,6 +69,10 @@ export interface FilterState {
   keyword: string;
   hideSeen: boolean;
   reviewOnly: boolean;
+  favoritesOnly: boolean;
+  /** Marketplace-style "search this area": a center + radius. Null = no radius filter. */
+  center: SearchCenter | null;
+  radiusKm: number | null;
   sort: SortKey;
 }
 
@@ -63,6 +86,9 @@ export const defaultFilters: FilterState = {
   keyword: '',
   hideSeen: false,
   reviewOnly: false,
+  favoritesOnly: false,
+  center: null,
+  radiusKm: 5,
   sort: 'newest',
 };
 
@@ -76,6 +102,7 @@ export function applyFilters(listings: ListingRecord[], f: FilterState): Listing
   const out = listings.filter((l) => {
     if (f.hideSeen && l.status === 'hidden') return false;
     if (f.reviewOnly && !needsReview(l)) return false;
+    if (f.favoritesOnly && !l.favorite) return false;
 
     const e = getEffective(l);
 
@@ -93,10 +120,23 @@ export function applyFilters(listings: ListingRecord[], f: FilterState): Listing
 
     if (kw && !l.rawText.toLowerCase().includes(kw)) return false;
 
+    if (f.center && f.radiusKm != null) {
+      const dist = distanceFromCenterKm(l, f.center);
+      if (dist == null || dist > f.radiusKm) return false;
+    }
+
     return true;
   });
 
   out.sort((a, b) => {
+    if (f.sort === 'nearest' && f.center) {
+      const da = distanceFromCenterKm(a, f.center);
+      const db_ = distanceFromCenterKm(b, f.center);
+      if (da == null && db_ == null) return 0;
+      if (da == null) return 1;
+      if (db_ == null) return -1;
+      return da - db_;
+    }
     if (f.sort === 'cheapest') {
       const ra = getEffective(a).rent;
       const rb = getEffective(b).rent;

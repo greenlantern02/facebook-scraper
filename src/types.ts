@@ -70,8 +70,16 @@ export interface ListingRecord {
   geocode: GeocodeResult | null;
   overrides: ListingOverrides;
   status: ListingStatus;
+  favorite: boolean;
   capturedAt: number;
   updatedAt: number;
+}
+
+/** A user-set map search center (geolocation, a geocoded landmark, or manual pin drag). */
+export interface SearchCenter {
+  lat: number;
+  lon: number;
+  label: string;
 }
 
 export interface CaptureSettings {

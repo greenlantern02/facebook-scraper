@@ -10,6 +10,7 @@ export default defineContentScript({
   world: 'MAIN',
   runAt: 'document_start',
   main() {
+    console.log('[fbam-inject] installed on', location.href);
     const isGraphqlUrl = (url: string): boolean => url.includes('/api/graphql/');
 
     // FB sometimes streams a GraphQL response as several newline-delimited JSON
@@ -17,6 +18,7 @@ export default defineContentScript({
     // doesn't discard the rest.
     const forwardBody = (rawBody: string): void => {
       if (!rawBody) return;
+      console.log(`[fbam-inject] graphql response body, ${rawBody.length} chars`);
       const lines = rawBody.split('\n');
       for (const line of lines) {
         const trimmed = line.trim();
@@ -60,6 +62,7 @@ export default defineContentScript({
       try {
         const url = resolveUrl(args[0]);
         if (url && isGraphqlUrl(url)) {
+          console.log('[fbam-inject] observed graphql fetch:', url);
           promise
             .then((response) => {
               try {
@@ -108,6 +111,7 @@ export default defineContentScript({
       try {
         const url = (this as unknown as Record<string, unknown>)[URL_KEY];
         if (typeof url === 'string' && isGraphqlUrl(url)) {
+          console.log('[fbam-inject] observed graphql XHR:', url);
           this.addEventListener('load', function onLoad(this: XMLHttpRequest) {
             try {
               if (this.responseType === '' || this.responseType === 'text') {

@@ -1,5 +1,5 @@
 import Dexie, { type EntityTable } from 'dexie';
-import type { ListingRecord, GeocodeResult, LastRunSummary } from './types';
+import type { ListingRecord, GeocodeResult, LastRunSummary, SearchCenter } from './types';
 
 export interface GeocodeCacheEntry {
   /** Normalized (lowercased, trimmed) location string used as the cache key. */
@@ -15,6 +15,8 @@ export interface SettingEntry {
 
 export const LAST_RUN_SUMMARY_KEY = 'lastRunSummary';
 export const CITY_BIAS_KEY = 'cityBias';
+export const SEARCH_CENTER_KEY = 'searchCenter';
+export const SEARCH_RADIUS_KM_KEY = 'searchRadiusKm';
 
 export class AppDb extends Dexie {
   listings!: EntityTable<ListingRecord, 'postId'>;
@@ -49,4 +51,22 @@ export async function getCityBias(): Promise<string | null> {
 
 export async function setCityBias(city: string): Promise<void> {
   await db.settings.put({ key: CITY_BIAS_KEY, value: city });
+}
+
+export async function getSearchCenter(): Promise<SearchCenter | null> {
+  const entry = await db.settings.get(SEARCH_CENTER_KEY);
+  return (entry?.value as SearchCenter | undefined) ?? null;
+}
+
+export async function setSearchCenter(center: SearchCenter | null): Promise<void> {
+  await db.settings.put({ key: SEARCH_CENTER_KEY, value: center });
+}
+
+export async function getSearchRadiusKm(): Promise<number | null> {
+  const entry = await db.settings.get(SEARCH_RADIUS_KM_KEY);
+  return (entry?.value as number | undefined) ?? null;
+}
+
+export async function setSearchRadiusKm(radiusKm: number | null): Promise<void> {
+  await db.settings.put({ key: SEARCH_RADIUS_KM_KEY, value: radiusKm });
 }

@@ -143,3 +143,29 @@ button.secondary {
 .settings-body {
   margin-top: 10px;
 }
+
+.detected-tag {
+  font-weight: 400;
+  opacity: 0.65;
+}
+
+.field-row {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.field-row .text-input {
+  flex: 1;
+}
+
+.field-row button.secondary {
+  width: auto;
+  white-space: nowrap;
+}
+
+.field-error {
+  font-size: 0.75rem;
+  color: #e5484d;
+  margin: -4px 0 10px;
+}

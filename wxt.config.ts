@@ -6,7 +6,7 @@ export default defineConfig({
   manifest: {
     name: 'FB Apartments Map',
     description: 'Map viewer for apartment listings posted in a Facebook group',
-    permissions: ['storage', 'scripting'],
+    permissions: ['storage', 'scripting', 'tabs'],
     host_permissions: [
       'https://*.facebook.com/*',
       'https://nominatim.openstreetmap.org/*',

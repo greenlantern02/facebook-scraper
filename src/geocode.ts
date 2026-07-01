@@ -19,6 +19,20 @@ interface NominatimResult {
   };
 }
 
+/** Shape of a Nominatim `/reverse?format=json` result (only fields we read). */
+interface NominatimReverseResult {
+  display_name: string;
+  address?: {
+    city?: string;
+    town?: string;
+    village?: string;
+    suburb?: string;
+    state?: string;
+    country?: string;
+    [key: string]: string | undefined;
+  };
+}
+
 /** Cache key: lowercase, trim, collapse internal whitespace runs to a single space. */
 export function normalizeQuery(raw: string): string {
   return raw.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -131,6 +145,50 @@ export function enqueueGeocode(locationText: string): Promise<GeocodeResult | nu
 
   // Keep the chain alive even if this call rejects, so one failure doesn't
   // wedge the whole queue.
+  queueTail = run.catch(() => undefined);
+  return run;
+}
+
+/** One real reverse-geocode request, throttled/queued the same as forward lookups. */
+async function fetchReverseFromNominatim(
+  lat: number,
+  lon: number,
+): Promise<{ label: string; displayName: string } | null> {
+  const url =
+    `https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1` +
+    `&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`;
+
+  const response = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!response.ok) {
+    throw new Error(`Nominatim reverse request failed: ${response.status} ${response.statusText}`);
+  }
+
+  const result = (await response.json()) as NominatimReverseResult;
+  const a = result.address ?? {};
+  const label = a.city ?? a.town ?? a.village ?? a.suburb ?? null;
+  if (!label) return null;
+
+  return { label, displayName: result.display_name };
+}
+
+/**
+ * Reverse-geocode a coordinate to a city/town name (e.g. for "use my current
+ * location" city-bias detection). Shares the same 1 req/sec queue as
+ * `enqueueGeocode` so a burst of calls can't exceed Nominatim's rate limit.
+ */
+export function reverseGeocode(
+  lat: number,
+  lon: number,
+): Promise<{ label: string; displayName: string } | null> {
+  const run = queueTail.then(async () => {
+    const wait = lastNetworkAt + MIN_REQUEST_INTERVAL_MS - Date.now();
+    if (wait > 0) {
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+    lastNetworkAt = Date.now();
+    return fetchReverseFromNominatim(lat, lon);
+  });
+
   queueTail = run.catch(() => undefined);
   return run;
 }

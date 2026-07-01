@@ -79,6 +79,7 @@ export default function FilterBar({ filters, onChange, resultCount, reviewCount 
         <select value={filters.sort} onChange={(e) => set({ sort: e.target.value as SortKey })}>
           <option value="newest">Newest</option>
           <option value="cheapest">Cheapest</option>
+          {filters.center && <option value="nearest">Nearest</option>}
         </select>
       </div>
 
@@ -98,6 +99,14 @@ export default function FilterBar({ filters, onChange, resultCount, reviewCount 
             onChange={(e) => set({ reviewOnly: e.target.checked })}
           />
           Review queue ({reviewCount})
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={filters.favoritesOnly}
+            onChange={(e) => set({ favoritesOnly: e.target.checked })}
+          />
+          ★ Favorites only
         </label>
         <span className="count">{resultCount} shown</span>
       </div>

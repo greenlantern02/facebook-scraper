@@ -1,7 +1,8 @@
-import { useMemo, useState, useCallback } from 'react';
+import { useEffect, useMemo, useState, useCallback } from 'react';
 import { MapContainer, TileLayer } from 'react-leaflet';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '@/src/db';
+import { db, getSearchCenter, setSearchCenter, getSearchRadiusKm, setSearchRadiusKm } from '@/src/db';
+import type { SearchCenter } from '@/src/types';
 import {
   applyFilters,
   needsReview,
@@ -10,8 +11,10 @@ import {
   type FilterState,
 } from './listings';
 import ClusterLayer from './components/ClusterLayer';
+import SearchCircle from './components/SearchCircle';
 import Sidebar from './components/Sidebar';
 import FilterBar from './components/FilterBar';
+import LocationSearch from './components/LocationSearch';
 import DetailCard from './components/DetailCard';
 import Toolbar from './components/Toolbar';
 
@@ -26,6 +29,23 @@ export default function App() {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast(null), 4000);
+  }, []);
+
+  // Load a previously-set search center/radius once, so it's sticky across reloads.
+  useEffect(() => {
+    (async () => {
+      const [center, radiusKm] = await Promise.all([getSearchCenter(), getSearchRadiusKm()]);
+      if (center) {
+        setFilters((f) => ({ ...f, center, radiusKm: radiusKm ?? f.radiusKm }));
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleCenterChange = useCallback((center: SearchCenter | null, radiusKm: number | null) => {
+    setFilters((f) => ({ ...f, center, radiusKm }));
+    void setSearchCenter(center);
+    void setSearchRadiusKm(radiusKm);
   }, []);
 
   const filtered = useMemo(() => applyFilters(listings, filters), [listings, filters]);
@@ -59,13 +79,23 @@ export default function App() {
 
       <div className="body">
         <aside className="sidebar">
+          <LocationSearch
+            center={filters.center}
+            radiusKm={filters.radiusKm}
+            onChange={handleCenterChange}
+          />
           <FilterBar
             filters={filters}
             onChange={setFilters}
             resultCount={filtered.length}
             reviewCount={reviewCount}
           />
-          <Sidebar listings={filtered} selectedId={selectedId} onSelect={setSelectedId} />
+          <Sidebar
+            listings={filtered}
+            center={filters.center}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+          />
           {unplaced.length > 0 && (
             <div className="unplaced-note">
               {unplaced.length} listing(s) have no location — open one and set it via the Location
@@ -76,15 +106,29 @@ export default function App() {
 
         <main className="map-wrap">
           <MapContainer center={initialCenter} zoom={11} className="map">
+            {/* CARTO's basemap CDN, not the OSM tile server directly: browser
+                extension pages send no Referer header, and osm.org's tile
+                usage policy hard-blocks tile requests without one. */}
             <TileLayer
-              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
+              url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
+              subdomains="abcd"
             />
             <ClusterLayer
               listings={placed}
               selectedId={selectedId}
               onSelect={setSelectedId}
               onDragEnd={handleDragEnd}
+            />
+            <SearchCircle
+              center={filters.center}
+              radiusKm={filters.radiusKm}
+              onCenterMove={(lat, lon) =>
+                handleCenterChange(
+                  filters.center ? { ...filters.center, lat, lon } : { lat, lon, label: 'Custom location' },
+                  filters.radiusKm,
+                )
+              }
             />
           </MapContainer>
 

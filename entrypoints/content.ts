@@ -19,7 +19,11 @@ const POST_MESSAGE_SOURCE = 'fb-apartments-map';
 const SCROLL_MIN_DELAY_MS = 400;
 const SCROLL_MAX_DELAY_MS = 1200;
 const FEED_END_SCROLL_LIMIT = 5; // consecutive no-progress scrolls => feed end
-const DOM_FALLBACK_DELAY_MS = 5000; // enable DOM fallback if no GraphQL posts by now
+const DOM_FALLBACK_DELAY_MS = 2500; // enable DOM fallback if no GraphQL posts by now
+
+function log(...args: unknown[]): void {
+  console.log('[fbam]', ...args);
+}
 
 type EnvelopeMessage = {
   source: typeof POST_MESSAGE_SOURCE;
@@ -68,9 +72,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function handleGraphqlPayload(payload: unknown): void {
   const nodes = collectStoryNodes(payload);
+  if (nodes.length > 0) log(`graphql payload -> ${nodes.length} story node(s)`);
   for (const node of nodes) {
     const post = mapNodeToRawPost(node);
     if (post) ingestPost(post, 'graphql');
+    else log('story node matched but could not be mapped to a post (no id found)');
   }
 }
 
@@ -327,6 +333,7 @@ function ingestPost(post: RawPost, kind: 'graphql' | 'dom-fallback'): void {
   }
 
   state.newListings += 1;
+  log(`ingested post ${post.postId} (${kind}, createdTime=${post.createdTime ?? 'unknown'})`);
   void sendMessage({ type: 'raw-post', post });
   emitProgress(false);
   updateOverlay();
@@ -340,7 +347,9 @@ function enableDomFallback(): void {
   if (!state || state.domFallbackEnabled) return;
   state.domFallbackEnabled = true;
 
-  document.querySelectorAll('[role="article"]').forEach((el) => {
+  const existing = document.querySelectorAll('[role="article"]');
+  log(`enabling DOM fallback (${existing.length} article(s) already on screen)`);
+  existing.forEach((el) => {
     scrapeArticle(el as HTMLElement);
   });
 
@@ -503,6 +512,7 @@ function currentStopReason(): CaptureStopReason | null {
 async function runScrollLoop(): Promise<void> {
   if (!state) return;
   let noProgressScrolls = 0;
+  log(`scroll targets found at start: ${findScrollTargets().length} (plus window)`);
 
   // Give the first GraphQL responses a moment before evaluating progress.
   await wait(randomDelay());
@@ -514,12 +524,9 @@ async function runScrollLoop(): Promise<void> {
       return;
     }
 
-    const before = countProgress();
-    scrollStep();
-    await wait(randomDelay());
-    emitProgress(false);
-
-    // Enable DOM fallback if GraphQL has produced nothing yet.
+    // Enable DOM fallback if GraphQL has produced nothing yet. Checked before
+    // the no-progress tally below so a page whose GraphQL shape we don't
+    // recognize always gets a real DOM-fallback attempt before we give up.
     if (
       !state.domFallbackEnabled &&
       state.graphqlPostCount === 0 &&
@@ -528,15 +535,29 @@ async function runScrollLoop(): Promise<void> {
       enableDomFallback();
     }
 
+    const before = countProgress();
+    scrollStep();
+    await wait(randomDelay());
+    emitProgress(false);
+
     const after = countProgress();
+    log(`scroll step: scanned=${state.scanned} new=${state.newListings} progress=${after - before}`);
     if (after > before) {
       noProgressScrolls = 0;
-    } else {
-      noProgressScrolls += 1;
-      if (noProgressScrolls >= FEED_END_SCROLL_LIMIT) {
-        finishCapture('feed-end');
-        return;
-      }
+      continue;
+    }
+
+    // Don't count a no-progress scroll against the feed-end limit while a
+    // DOM-fallback attempt is still pending — otherwise feed-end can fire in
+    // ~2s, before the fallback (the only thing that catches pages whose
+    // GraphQL shape we don't recognize) ever runs.
+    const fallbackPending = state.graphqlPostCount === 0 && !state.domFallbackEnabled;
+    if (fallbackPending) continue;
+
+    noProgressScrolls += 1;
+    if (noProgressScrolls >= FEED_END_SCROLL_LIMIT) {
+      finishCapture('feed-end');
+      return;
     }
   }
 }
@@ -553,9 +574,34 @@ function countProgress(): number {
   return n;
 }
 
+// Facebook often nests the feed in a scrollable inner div (fixed side rails,
+// scrollable middle column) rather than scrolling the document itself. Find
+// the nearest scrollable ancestor of any visible feed/article node so we
+// actually move the content, not just an inert outer page.
+function findScrollTargets(): HTMLElement[] {
+  const targets = new Set<HTMLElement>();
+  const anchors = document.querySelectorAll<HTMLElement>('[role="feed"], [role="article"]');
+  anchors.forEach((anchor) => {
+    let el: HTMLElement | null = anchor;
+    while (el && el !== document.documentElement) {
+      const style = getComputedStyle(el);
+      const scrollable = style.overflowY === 'auto' || style.overflowY === 'scroll';
+      if (scrollable && el.scrollHeight > el.clientHeight + 40) {
+        targets.add(el);
+        break;
+      }
+      el = el.parentElement;
+    }
+  });
+  return [...targets];
+}
+
 function scrollStep(): void {
   const amount = Math.round(window.innerHeight * (0.7 + Math.random() * 0.5));
   window.scrollBy({ top: amount, behavior: 'smooth' });
+  for (const el of findScrollTargets()) {
+    el.scrollBy({ top: amount, behavior: 'smooth' });
+  }
 }
 
 // --------------------------------------------------------------------------
@@ -578,6 +624,7 @@ function startCapture(settings: CaptureSettings, knownPostIds: string[]): void {
     domObserver: null,
   };
   captureStartedAt = performance.now();
+  log(`capture started, cutoffTime=${settings.cutoffTime}, maxListings=${settings.maxListings}, knownPostIds=${knownPostIds.length}`);
   showOverlay();
   emitProgress(false);
   void runScrollLoop();
@@ -591,6 +638,10 @@ function cancelCapture(): void {
 
 function finishCapture(stopReason: CaptureStopReason): void {
   if (!state || !state.active) return;
+  log(
+    `capture finished: ${stopReason} (scanned=${state.scanned}, new=${state.newListings}, ` +
+      `graphqlPosts=${state.graphqlPostCount}, domFallback=${state.domFallbackEnabled})`,
+  );
   state.active = false;
   if (state.domObserver) {
     state.domObserver.disconnect();

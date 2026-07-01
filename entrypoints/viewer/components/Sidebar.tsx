@@ -1,10 +1,18 @@
-import type { ListingRecord } from '@/src/types';
-import { getEffective, needsReview } from '../listings';
+import type { MouseEvent } from 'react';
+import { db } from '@/src/db';
+import type { ListingRecord, SearchCenter } from '@/src/types';
+import { getEffective, needsReview, distanceFromCenterKm } from '../listings';
 
 interface Props {
   listings: ListingRecord[];
+  center: SearchCenter | null;
   selectedId: string | null;
   onSelect: (postId: string) => void;
+}
+
+function toggleFavorite(ev: MouseEvent, listing: ListingRecord) {
+  ev.stopPropagation();
+  void db.listings.update(listing.postId, { favorite: !listing.favorite, updatedAt: Date.now() });
 }
 
 function ageLabel(createdTime: number | null): string {
@@ -16,12 +24,13 @@ function ageLabel(createdTime: number | null): string {
   return `${Math.floor(h / 24)}d ago`;
 }
 
-export default function Sidebar({ listings, selectedId, onSelect }: Props) {
+export default function Sidebar({ listings, center, selectedId, onSelect }: Props) {
   return (
     <div className="sidebar-list">
       {listings.length === 0 && <div className="empty">No listings match.</div>}
       {listings.map((l) => {
         const e = getEffective(l);
+        const dist = distanceFromCenterKm(l, center);
         return (
           <button
             key={l.postId}
@@ -35,9 +44,20 @@ export default function Sidebar({ listings, selectedId, onSelect }: Props) {
                 {e.bathrooms != null ? ` ${e.bathrooms}ba` : ''}
               </span>
               {needsReview(l) && <span className="row-flag">review</span>}
+              <button
+                type="button"
+                className={`star-btn ${l.favorite ? 'active' : ''}`}
+                onClick={(ev) => toggleFavorite(ev, l)}
+                title={l.favorite ? 'Remove favorite' : 'Mark favorite'}
+              >
+                {l.favorite ? '★' : '☆'}
+              </button>
             </div>
             <div className="row-loc">{e.locationText ?? l.authorName ?? 'Unknown location'}</div>
-            <div className="row-age">{ageLabel(l.createdTime)}</div>
+            <div className="row-age">
+              {ageLabel(l.createdTime)}
+              {dist != null && <span className="row-dist"> · {dist.toFixed(1)} km away</span>}
+            </div>
           </button>
         );
       })}

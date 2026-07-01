@@ -20,6 +20,10 @@ async function setStatus(postId: string, status: ListingStatus) {
   await db.listings.update(postId, { status, updatedAt: Date.now() });
 }
 
+async function toggleFavorite(listing: ListingRecord) {
+  await db.listings.update(listing.postId, { favorite: !listing.favorite, updatedAt: Date.now() });
+}
+
 export default function DetailCard({ listing, onClose }: Props) {
   const e = getEffective(listing);
   const p = listing.parsed;
@@ -51,6 +55,14 @@ export default function DetailCard({ listing, onClose }: Props) {
           {e.bedrooms != null ? ` · ${e.bedrooms} bd` : ''}
           {e.bathrooms != null ? ` · ${e.bathrooms} ba` : ''}
         </div>
+        <button
+          type="button"
+          className={`star-btn ${listing.favorite ? 'active' : ''}`}
+          onClick={() => toggleFavorite(listing)}
+          title={listing.favorite ? 'Remove favorite' : 'Mark favorite'}
+        >
+          {listing.favorite ? '★' : '☆'}
+        </button>
         <button className="icon-btn" onClick={onClose}>✕</button>
       </div>
 

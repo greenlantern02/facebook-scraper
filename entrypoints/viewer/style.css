@@ -111,6 +111,29 @@ input, select {
 }
 .row-loc { font-size: 0.85rem; }
 .row-age { font-size: 0.75rem; color: var(--muted); }
+.row-dist { color: var(--muted); }
+
+.star-btn {
+  border: none;
+  background: none;
+  padding: 0 0.2em;
+  font-size: 1rem;
+  line-height: 1;
+  color: var(--muted);
+}
+.star-btn.active { color: #f59e0b; }
+.row-main .star-btn { margin-left: auto; }
+
+.location-search {
+  padding: 0.6rem;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.location-search .frow { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center; }
+.location-search .kw { flex: 1; }
+.center-label { font-size: 0.8rem; color: var(--muted); flex: 1; }
 
 .unplaced-note {
   padding: 0.6rem;

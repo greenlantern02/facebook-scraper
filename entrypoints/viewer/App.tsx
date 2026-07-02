@@ -16,6 +16,7 @@ import {
   defaultFilters,
   type FilterState,
 } from './listings';
+import { findDuplicateGroups } from '@/src/parser/duplicates';
 import ClusterLayer from './components/ClusterLayer';
 import SearchCircle from './components/SearchCircle';
 import Sidebar from './components/Sidebar';
@@ -53,6 +54,17 @@ export default function App() {
   }, []);
 
   const filtered = useMemo(() => applyFilters(listings, filters), [listings, filters]);
+
+  // Duplicate/repost detection runs over the full set (it's a property of the
+  // data, not the current filter). A postId is in here when another listing is
+  // judged the same unit reposted.
+  const duplicateIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const group of findDuplicateGroups(listings)) {
+      for (const id of group) set.add(id);
+    }
+    return set;
+  }, [listings]);
 
   const placed = useMemo(() => filtered.filter(hasPosition), [filtered]);
   const unplaced = useMemo(() => filtered.filter((l) => !hasPosition(l)), [filtered]);
@@ -105,6 +117,7 @@ export default function App() {
             center={filters.center}
             selectedId={selectedId}
             onSelect={setSelectedId}
+            duplicateIds={duplicateIds}
           />
           {unplaced.length > 0 && (
             <div className="unplaced-note">

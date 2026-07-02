@@ -8,6 +8,8 @@ interface Props {
   center: SearchCenter | null;
   selectedId: string | null;
   onSelect: (postId: string) => void;
+  /** postIds that appear to be reposts/duplicates of another listing. */
+  duplicateIds: Set<string>;
 }
 
 function toggleFavorite(ev: MouseEvent, listing: ListingRecord) {
@@ -24,7 +26,7 @@ function ageLabel(createdTime: number | null): string {
   return `${Math.floor(h / 24)}d ago`;
 }
 
-export default function Sidebar({ listings, center, selectedId, onSelect }: Props) {
+export default function Sidebar({ listings, center, selectedId, onSelect, duplicateIds }: Props) {
   return (
     <div className="sidebar-list">
       {listings.length === 0 && <div className="empty">No listings match.</div>}
@@ -52,7 +54,14 @@ export default function Sidebar({ listings, center, selectedId, onSelect }: Prop
                 {l.favorite ? '★' : '☆'}
               </button>
             </div>
-            <div className="row-loc">{e.locationText ?? l.authorName ?? 'Unknown location'}</div>
+            <div className="row-loc">
+              {e.locationText ?? l.authorName ?? 'Unknown location'}
+              {duplicateIds.has(l.postId) && (
+                <span className="row-dup" title="Looks like a repost of another listing — check before assuming it's a separate unit">
+                  possible duplicate
+                </span>
+              )}
+            </div>
             <div className="row-age">
               {ageLabel(l.createdTime)}
               {dist != null && <span className="row-dist"> · {dist.toFixed(1)} km away</span>}

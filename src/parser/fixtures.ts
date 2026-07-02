@@ -458,4 +458,49 @@ export const FIXTURES: Fixture[] = [
       petsAllowed: null, furnished: true, relevance: true,
     },
   },
+  {
+    // Structure genericized from a real post ("$10,500 mensuales por persona").
+    // Per-person figure is reported as-is (10,500), NOT doubled into a total —
+    // the post doesn't reliably state the occupant count. The nearby "cada una
+    // con baño" refers to rooms and must NOT be read as a per-person price.
+    name: 'es: per-person rent "$X mensuales por persona"',
+    text: 'Habitación en depto compartido zona Tec. $10,500 mensuales por persona. Disponible 1 de agosto. 3 recámaras, cada una con baño.',
+    expected: {
+      rent: 10500, rentPeriod: 'month', bedrooms: 3, bathrooms: null, isStudio: false,
+      locationText: 'zona Tec', availableDate: null, contact: null,
+      petsAllowed: null, furnished: null, relevance: true,
+    },
+  },
+  {
+    // Price range: report the LOWER bound as the searchable entry price.
+    name: 'es: peso range "$8,000 a $10,000" reports lower bound',
+    text: 'Departamento en renta, $8,000 a $10,000 al mes, 2 recámaras 1 baño, col. Del Valle.',
+    expected: {
+      rent: 8000, rentPeriod: 'month', bedrooms: 2, bathrooms: 1, isStudio: false,
+      locationText: 'col. Del Valle', availableDate: null, contact: null,
+      petsAllowed: null, furnished: null, relevance: true,
+    },
+  },
+  {
+    // Anticipatory (no USD post appeared in the sampled export). The 800 is
+    // extracted raw and NOT converted to pesos — a guessed exchange rate would
+    // silently corrupt the value.
+    name: 'es: USD-denominated rent "$800 USD al mes" (raw, unconverted)',
+    text: 'Depto amueblado en renta, $800 USD al mes, 1 recámara 1 baño.',
+    expected: {
+      rent: 800, rentPeriod: 'month', bedrooms: 1, bathrooms: 1, isStudio: false,
+      locationText: null, availableDate: null, contact: null,
+      petsAllowed: null, furnished: true, relevance: true,
+    },
+  },
+  {
+    // "mil" spelled-out thousands marker ("$8 mil" = 8000), common in MX posts.
+    name: 'es: spelled-out thousands "$8 mil al mes"',
+    text: 'Cuarto en renta $8 mil al mes, servicios incluidos.',
+    expected: {
+      rent: 8000, rentPeriod: 'month', bedrooms: null, bathrooms: null, isStudio: null,
+      locationText: null, availableDate: null, contact: null,
+      petsAllowed: null, furnished: null, relevance: true,
+    },
+  },
 ];

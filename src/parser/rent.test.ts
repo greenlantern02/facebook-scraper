@@ -72,3 +72,67 @@ describe('extractRent Spanish (Monterrey) handling', () => {
     expect(r.rentPeriod.value).toBe('month');
   });
 });
+
+describe('extractRent "mil"/"k" thousands notation', () => {
+  it('parses "$8 mil" as 8000', () =>
+    expect(extractRent('Renta $8 mil, zona centro').rent.value).toBe(8000));
+  it('parses "$16 mil mensuales" as 16000', () =>
+    expect(extractRent('$16 mil mensuales').rent.value).toBe(16000));
+  it('parses "4 mil al mes" as 4000 and detects month', () => {
+    const r = extractRent('4 mil al mes, cuarto compartido');
+    expect(r.rent.value).toBe(4000);
+    expect(r.rentPeriod.value).toBe('month');
+  });
+});
+
+describe('extractRent range handling (lower bound, full range kept)', () => {
+  it('"$8,000 a $10,000" reports lower bound', () =>
+    expect(extractRent('renta de $8,000 a $10,000 al mes').rent.value).toBe(8000));
+  it('"$8,000 a $10,000" keeps the full range in matchedText', () =>
+    expect(extractRent('renta de $8,000 a $10,000 al mes').rent.matchedText).toBe(
+      '$8,000 a $10,000',
+    ));
+  it('dash range "$8,000-10,000" reports lower bound', () =>
+    expect(extractRent('$8,000-10,000 mensuales 2 recámaras').rent.value).toBe(8000));
+  it('dash range keeps the full range in matchedText', () =>
+    expect(extractRent('$8,000-10,000 mensuales').rent.matchedText).toBe('$8,000-10,000'));
+});
+
+// USD did NOT appear in the sampled real export — this is anticipatory
+// (border-adjacent) coverage. Value is extracted raw, never converted; the
+// currency marker survives in matchedText so a human still sees it is USD.
+describe('extractRent USD handling (raw value, currency flagged, no conversion)', () => {
+  it('"$800 USD" extracts 800 without conversion', () =>
+    expect(extractRent('$800 USD al mes').rent.value).toBe(800));
+  it('"$800 USD" preserves the USD marker in matchedText', () =>
+    expect(extractRent('$800 USD al mes').rent.matchedText).toBe('$800 USD'));
+  it('"800 dlls" extracts 800', () =>
+    expect(extractRent('800 dlls mensuales').rent.value).toBe(800));
+  it('"900 dólares" extracts 900', () =>
+    expect(extractRent('renta 900 dólares').rent.value).toBe(900));
+  it('"USD 750" (leading marker) extracts 750', () =>
+    expect(extractRent('USD 750 monthly').rent.value).toBe(750));
+  it('"US$700" extracts 700', () =>
+    expect(extractRent('US$700 furnished').rent.value).toBe(700));
+});
+
+describe('extractRent per-person / split pricing (figure as-is, flagged)', () => {
+  it('"$10,500 mensuales por persona" reports the per-person figure as-is', () =>
+    expect(
+      extractRent('Disponible 1 de agosto. $10,500 mensuales por persona.').rent.value,
+    ).toBe(10500));
+  it('keeps "por persona" in matchedText so the figure is not read as a total', () =>
+    expect(
+      extractRent('$10,500 mensuales por persona').rent.matchedText,
+    ).toBe('$10,500 mensuales por persona'));
+  it('"cada uno paga $3,500" extracts 3500', () =>
+    expect(extractRent('Cuarto en renta, cada uno paga $3,500').rent.value).toBe(3500));
+  it('"c/u paga $5,000" extracts 5000', () =>
+    expect(extractRent('Depto para 2, c/u paga $5,000 al mes').rent.value).toBe(5000));
+  it('"5000 c/u" extracts 5000', () =>
+    expect(extractRent('5000 c/u, servicios incluidos').rent.value).toBe(5000));
+  it('does not treat "cada una con su baño" as a per-person price', () =>
+    expect(
+      extractRent('Departamento de 4 habitaciones, cada una con su baño completo').rent.value,
+    ).toBe(null));
+});

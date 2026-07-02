@@ -4,7 +4,6 @@ interface Props {
   filters: FilterState;
   onChange: (next: FilterState) => void;
   resultCount: number;
-  reviewCount: number;
 }
 
 const AGE_PRESETS: { label: string; seconds: number | null }[] = [
@@ -15,7 +14,7 @@ const AGE_PRESETS: { label: string; seconds: number | null }[] = [
   { label: '30d', seconds: 30 * 24 * 3600 },
 ];
 
-export default function FilterBar({ filters, onChange, resultCount, reviewCount }: Props) {
+export default function FilterBar({ filters, onChange, resultCount }: Props) {
   const set = (patch: Partial<FilterState>) => onChange({ ...filters, ...patch });
   const num = (v: string): number | null => (v.trim() === '' ? null : Number(v));
 
@@ -91,14 +90,6 @@ export default function FilterBar({ filters, onChange, resultCount, reviewCount 
             onChange={(e) => set({ hideSeen: e.target.checked })}
           />
           Hide seen
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={filters.reviewOnly}
-            onChange={(e) => set({ reviewOnly: e.target.checked })}
-          />
-          Review queue ({reviewCount})
         </label>
         <label>
           <input

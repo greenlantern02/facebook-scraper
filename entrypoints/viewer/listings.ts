@@ -46,17 +46,6 @@ export function hasPosition(listing: ListingRecord): boolean {
   return e.lat != null && e.lon != null;
 }
 
-/** True if the listing needs manual review (any low-confidence field or bad geocode). */
-export function needsReview(listing: ListingRecord): boolean {
-  if (listing.geocode === null || listing.geocode.confidence === 'low') return true;
-  const p = listing.parsed;
-  const fields = [
-    p.rent, p.rentPeriod, p.bedrooms, p.bathrooms, p.isStudio,
-    p.locationText, p.availableDate, p.contact, p.petsAllowed, p.furnished,
-  ];
-  return fields.some((f) => f.confidence === 'low' && f.value !== null);
-}
-
 export type SortKey = 'newest' | 'cheapest' | 'nearest';
 
 export interface FilterState {
@@ -68,7 +57,6 @@ export interface FilterState {
   minBaths: number | null;
   keyword: string;
   hideSeen: boolean;
-  reviewOnly: boolean;
   favoritesOnly: boolean;
   /** Marketplace-style "search this area": a center + radius. Null = no radius filter. */
   center: SearchCenter | null;
@@ -85,7 +73,6 @@ export const defaultFilters: FilterState = {
   minBaths: null,
   keyword: '',
   hideSeen: false,
-  reviewOnly: false,
   favoritesOnly: false,
   center: null,
   radiusKm: 5,
@@ -101,7 +88,6 @@ export function applyFilters(listings: ListingRecord[], f: FilterState): Listing
 
   const out = listings.filter((l) => {
     if (f.hideSeen && l.status === 'hidden') return false;
-    if (f.reviewOnly && !needsReview(l)) return false;
     if (f.favoritesOnly && !l.favorite) return false;
 
     const e = getEffective(l);

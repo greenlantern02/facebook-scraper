@@ -8,11 +8,14 @@
 // progress back to any open UI, and records the last-run summary.
 
 import { parse } from '@/src/parser';
+import { extractNeighborhoodFallback, extractCapitalizedPhraseCandidates } from '@/src/parser/location';
 import { enqueueGeocode } from '@/src/geocode';
 import {
   db,
   getLastRunSummary,
   setLastRunSummary,
+  DEFAULT_CITY_BIAS,
+  logError,
 } from '@/src/db';
 import type {
   CaptureProgress,
@@ -21,6 +24,7 @@ import type {
   GeocodeResult,
   LastRunSummary,
   ListingRecord,
+  RawPostDebugRecord,
   RawPost,
 } from '@/src/types';
 
@@ -124,33 +128,189 @@ async function handleCancelCapture(): Promise<void> {
   await sendToTab(activeCaptureTabId, { type: 'cancel-capture' });
 }
 
+async function getKnownPostIds(): Promise<string[]> {
+  return (await db.listings.toCollection().primaryKeys()) as string[];
+}
+
+async function getDataCounts(): Promise<{ listings: number; rawPosts: number }> {
+  const [listings, rawPosts] = await Promise.all([
+    db.listings.count(),
+    db.rawPosts.count(),
+  ]);
+  return { listings, rawPosts };
+}
+
+/** Full dump of everything saved, for automation/audit — local datasets are small enough to not paginate. */
+async function getExportData(): Promise<{
+  listings: ListingRecord[];
+  rawPosts: RawPostDebugRecord[];
+}> {
+  const [listings, rawPosts] = await Promise.all([db.listings.toArray(), db.rawPosts.toArray()]);
+  return { listings, rawPosts };
+}
+
+/**
+ * Geocoding candidates in priority order, most-specific first: the extracted
+ * location, a broader neighborhood mention, any plausible capitalized-phrase
+ * name found anywhere in the post (no marker word required — correctness
+ * comes from the geocoder confirming it's a real place, not from us
+ * recognizing the right introducing word), and finally the city itself,
+ * which always resolves so nothing is ever left off the map entirely.
+ */
+function buildGeocodeCandidates(locationText: string | null, rawText: string): string[] {
+  return [
+    locationText,
+    extractNeighborhoodFallback(rawText),
+    ...extractCapitalizedPhraseCandidates(rawText),
+    DEFAULT_CITY_BIAS,
+  ].filter((c, idx, arr): c is string => c != null && arr.indexOf(c) === idx);
+}
+
+/**
+ * Re-geocode every saved listing using its already-extracted location text —
+ * no re-scraping needed. Clears the geocode cache first so old negative
+ * results (cached back when geocoding was worse) don't block a fresh
+ * attempt, then re-runs the same candidate cascade `handleRawPost` uses.
+ */
+async function regeocodeAll(): Promise<void> {
+  await db.geocodeCache.clear();
+  const listings = await db.listings.toArray();
+  const total = listings.length;
+
+  for (let i = 0; i < listings.length; i++) {
+    const listing = listings[i];
+    const candidates = buildGeocodeCandidates(listing.parsed.locationText.value, listing.rawText);
+
+    let geocode: GeocodeResult | null = null;
+    for (const candidate of candidates) {
+      try {
+        geocode = await enqueueGeocode(candidate);
+      } catch (err) {
+        await logError('background', `Re-geocode failed for "${candidate}"`, err);
+      }
+      if (geocode) break;
+    }
+
+    await db.listings.update(listing.postId, { geocode, updatedAt: Date.now() });
+
+    browser.runtime
+      .sendMessage({ type: 'regeocode-progress', done: i + 1, total } as ExtensionMessage)
+      .catch(() => {});
+  }
+}
+
+async function deleteSavedData(): Promise<{ deletedListings: number; deletedRawPosts: number }> {
+  const [deletedListings, deletedRawPosts] = await Promise.all([
+    db.listings.count(),
+    db.rawPosts.count(),
+  ]);
+  await db.transaction('rw', db.listings, db.rawPosts, async () => {
+    await db.listings.clear();
+    await db.rawPosts.clear();
+  });
+  return { deletedListings, deletedRawPosts };
+}
+
+/**
+ * Store one observed raw post for auditing the scraper/parser against real
+ * Facebook data. This runs for accepted posts and cutoff-skipped posts.
+ */
+async function storeRawPostDebug(
+  post: RawPost,
+  decision: RawPostDebugRecord['decision'],
+  cutoffTime: number | null,
+): Promise<ReturnType<typeof parse>> {
+  const parsed = parse(post.text);
+  const now = Date.now();
+
+  const debugRecord: RawPostDebugRecord = {
+    postId: post.postId,
+    capturedAt: now,
+    source: post.source,
+    createdTime: post.createdTime,
+    decision,
+    cutoffTime,
+    post,
+    textLength: post.text.length,
+    imageCount: post.imageUrls.length,
+    parserPreview: {
+      rent: parsed.rent,
+      locationText: parsed.locationText,
+      bedrooms: parsed.bedrooms,
+      bathrooms: parsed.bathrooms,
+      petsAllowed: parsed.petsAllowed,
+      furnished: parsed.furnished,
+    },
+  };
+  await db.rawPosts.put(debugRecord);
+  console.log('[background] raw post stored', {
+    postId: post.postId,
+    decision,
+    source: post.source,
+    createdTime: post.createdTime,
+    textLength: post.text.length,
+    imageCount: post.imageUrls.length,
+    rent: parsed.rent,
+    locationText: parsed.locationText,
+    permalink: post.permalink,
+    sourceUrl: post.sourceUrl,
+  });
+  return parsed;
+}
+
+async function handleDebugRawPost(
+  post: RawPost,
+  decision: RawPostDebugRecord['decision'],
+  cutoffTime: number | null,
+): Promise<void> {
+  await storeRawPostDebug(post, decision, cutoffTime);
+}
+
 /**
  * Ingest one captured post: dedupe, parse, geocode, and persist. Geocoding is
  * awaited but internally rate-limited/queued, so this stays serialized-enough
  * without us fanning out unbounded network calls.
  */
 async function handleRawPost(post: RawPost): Promise<void> {
+  // Parse once up front so we know whether this looks like an actual rental
+  // post before deciding what debug decision to record it under.
+  const preview = parse(post.text);
+  const decision: RawPostDebugRecord['decision'] =
+    preview.relevance.value === true ? 'accepted' : preview.relevance.value === false ? 'not-rental' : 'ambiguous';
+  const parsed = await storeRawPostDebug(post, decision, null);
+
+  // Require actual positive evidence of being a rental listing (an explicit
+  // "renta"/"amueblado"/"departamento"-type word, or a price plus bed/bath
+  // counts) before showing it as a pin. Anything short of that — explicitly
+  // rejected (for-sale, demand posts, cash-buyer offers...) or merely
+  // ambiguous (a caption with no rental signal at all) — stays out of the map
+  // but is still kept in the rawPosts debug table for auditing.
+  if (parsed.relevance.value !== true) return;
+
+  const now = Date.now();
+
   const existing = await db.listings.get(post.postId);
   if (existing) return;
 
-  const parsed = parse(post.text);
+  const candidates = buildGeocodeCandidates(parsed.locationText.value, post.text);
 
   let geocode: GeocodeResult | null = null;
-  const location = parsed.locationText.value;
-  if (location) {
+  for (const candidate of candidates) {
     try {
-      geocode = await enqueueGeocode(location);
+      geocode = await enqueueGeocode(candidate);
     } catch (err) {
-      console.error('[background] Geocode failed for', location, err);
+      await logError('background', `Geocode failed for "${candidate}"`, err);
     }
+    if (geocode) break;
   }
 
-  const now = Date.now();
   const record: ListingRecord = {
     postId: post.postId,
     permalink: post.permalink,
     authorName: post.authorName,
     createdTime: post.createdTime,
+    sourceUrl: post.sourceUrl,
+    sourceTitle: post.sourceTitle,
     rawText: post.text,
     imageUrls: post.imageUrls,
     source: post.source,
@@ -195,34 +355,68 @@ export default defineBackground(() => {
       // Request/response: return the Promise so the reply is the summary itself.
       case 'get-last-run-summary':
         return getLastRunSummary().catch((err) => {
-          console.error('[background] get-last-run-summary failed', err);
+          logError('background', 'get-last-run-summary failed', err);
           return null;
+        });
+
+      case 'get-known-post-ids':
+        return getKnownPostIds().catch((err) => {
+          logError('background', 'get-known-post-ids failed', err);
+          return [];
+        });
+
+      case 'get-data-counts':
+        return getDataCounts().catch((err) => {
+          logError('background', 'get-data-counts failed', err);
+          return { listings: 0, rawPosts: 0 };
+        });
+
+      case 'delete-saved-data':
+        return deleteSavedData().catch((err) => {
+          logError('background', 'delete-saved-data failed', err);
+          return { deletedListings: 0, deletedRawPosts: 0 };
+        });
+
+      case 'get-export-data':
+        return getExportData().catch((err) => {
+          logError('background', 'get-export-data failed', err);
+          return { listings: [], rawPosts: [] };
         });
 
       // Fire-and-forget handlers below; run detached and swallow errors so an
       // unhandled rejection can't tear down the service worker.
       case 'start-capture':
         handleStartCapture(message.settings).catch((err) =>
-          console.error('[background] start-capture failed', err),
+          logError('background', 'start-capture failed', err),
         );
         return;
 
       case 'cancel-capture':
         handleCancelCapture().catch((err) =>
-          console.error('[background] cancel-capture failed', err),
+          logError('background', 'cancel-capture failed', err),
         );
         return;
 
       case 'raw-post':
         handleRawPost(message.post).catch((err) =>
-          console.error('[background] raw-post ingest failed', err),
+          logError('background', 'raw-post ingest failed', err),
+        );
+        return;
+
+      case 'debug-raw-post':
+        handleDebugRawPost(message.post, message.decision, message.cutoffTime).catch((err) =>
+          logError('background', 'debug-raw-post ingest failed', err),
         );
         return;
 
       case 'capture-progress':
         handleProgress(message.progress).catch((err) =>
-          console.error('[background] capture-progress handling failed', err),
+          logError('background', 'capture-progress handling failed', err),
         );
+        return;
+
+      case 'regeocode-all':
+        regeocodeAll().catch((err) => logError('background', 'regeocode-all failed', err));
         return;
     }
   });

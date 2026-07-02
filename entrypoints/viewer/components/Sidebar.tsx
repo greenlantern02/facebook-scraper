@@ -1,7 +1,7 @@
 import type { MouseEvent } from 'react';
 import { db } from '@/src/db';
 import type { ListingRecord, SearchCenter } from '@/src/types';
-import { getEffective, needsReview, distanceFromCenterKm } from '../listings';
+import { getEffective, distanceFromCenterKm } from '../listings';
 
 interface Props {
   listings: ListingRecord[];
@@ -43,7 +43,6 @@ export default function Sidebar({ listings, center, selectedId, onSelect }: Prop
                 {e.bedrooms != null ? `${e.bedrooms}bd` : ''}
                 {e.bathrooms != null ? ` ${e.bathrooms}ba` : ''}
               </span>
-              {needsReview(l) && <span className="row-flag">review</span>}
               <button
                 type="button"
                 className={`star-btn ${l.favorite ? 'active' : ''}`}

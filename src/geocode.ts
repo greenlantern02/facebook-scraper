@@ -1,5 +1,5 @@
 import type { ConfidenceLevel, GeocodeResult } from './types';
-import { db, getCityBias } from './db';
+import { db, getCityBias, getGoogleMapsApiKey, DEFAULT_MAP_CENTER, logError } from './db';
 
 const NOMINATIM_ENDPOINT = 'https://nominatim.openstreetmap.org/search';
 const MIN_REQUEST_INTERVAL_MS = 1000;
@@ -60,13 +60,19 @@ function classifyConfidence(result: NominatimResult): ConfidenceLevel {
   return 'low';
 }
 
+// Monterrey metro area bounding box (left, top, right, bottom), used to hard-filter
+// out wrong-country/wrong-state matches for ambiguous short queries like "San Pedro"
+// or "Mitras" that also exist as place names elsewhere in the world.
+const MONTERREY_VIEWBOX = '-100.55,25.90,-100.05,25.50';
+
 /** Perform one real Nominatim request. Not rate-limited or cached on its own. */
 async function fetchFromNominatim(query: string): Promise<GeocodeResult | null> {
   const cityBias = await getCityBias();
   const searchText = cityBias ? `${query}, ${cityBias}` : query;
 
   const url =
-    `${NOMINATIM_ENDPOINT}?format=json&addressdetails=1&limit=1&q=` +
+    `${NOMINATIM_ENDPOINT}?format=json&addressdetails=1&limit=1&countrycodes=mx` +
+    `&viewbox=${MONTERREY_VIEWBOX}&bounded=1&q=` +
     encodeURIComponent(searchText);
 
   const response = await fetch(url, {
@@ -96,6 +102,76 @@ async function fetchFromNominatim(query: string): Promise<GeocodeResult | null> 
   };
 }
 
+/** Shape of a Google Places Text Search result (only fields we read). */
+interface GooglePlacesResult {
+  geometry?: { location?: { lat?: number; lng?: number } };
+  formatted_address?: string;
+  name?: string;
+}
+
+interface GooglePlacesResponse {
+  status: string;
+  results?: GooglePlacesResult[];
+}
+
+/**
+ * Fallback for names Nominatim has no record of — informal building names
+ * like "Torre Livo" are common in these posts and almost never in
+ * OpenStreetMap, but Google's Places database (built from real business/POI
+ * listings) frequently does have them. Only used when the user has supplied
+ * their own API key; silently skipped otherwise.
+ */
+async function fetchFromGooglePlaces(query: string, apiKey: string): Promise<GeocodeResult | null> {
+  const [lat, lon] = DEFAULT_MAP_CENTER;
+  const cityBias = await getCityBias();
+  const searchText = cityBias ? `${query}, ${cityBias}` : query;
+
+  const url =
+    `https://maps.googleapis.com/maps/api/place/textsearch/json?region=mx` +
+    `&location=${lat},${lon}&radius=25000&query=${encodeURIComponent(searchText)}` +
+    `&key=${encodeURIComponent(apiKey)}`;
+
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Google Places request failed: ${response.status} ${response.statusText}`);
+  }
+
+  const data = (await response.json()) as GooglePlacesResponse;
+  if (data.status !== 'OK' || !data.results || data.results.length === 0) {
+    return null;
+  }
+
+  const top = data.results[0];
+  const resultLat = top.geometry?.location?.lat;
+  const resultLon = top.geometry?.location?.lng;
+  if (typeof resultLat !== 'number' || typeof resultLon !== 'number') {
+    return null;
+  }
+
+  return {
+    lat: resultLat,
+    lon: resultLon,
+    displayName: top.formatted_address ?? top.name ?? query,
+    confidence: 'medium',
+  };
+}
+
+/** Nominatim first (free, no key needed); Google Places as a second opinion for names Nominatim doesn't know, if the user has configured an API key. */
+async function fetchGeocodeResult(query: string): Promise<GeocodeResult | null> {
+  const nominatim = await fetchFromNominatim(query);
+  if (nominatim) return nominatim;
+
+  const apiKey = await getGoogleMapsApiKey();
+  if (!apiKey) return null;
+
+  try {
+    return await fetchFromGooglePlaces(query, apiKey);
+  } catch (err) {
+    await logError('geocode', `Google Places fallback failed for "${query}"`, err);
+    return null;
+  }
+}
+
 /**
  * Cache-first geocode of an already-normalized key. On a cache miss the network
  * is hit and the outcome (including `null`) is written back as a negative cache
@@ -113,7 +189,7 @@ async function geocodeKey(
   }
 
   await onNetwork();
-  const result = await fetchFromNominatim(key);
+  const result = await fetchGeocodeResult(key);
   await db.geocodeCache.put({
     normalizedQuery: key,
     result,

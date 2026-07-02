@@ -10,6 +10,7 @@ export default defineConfig({
     host_permissions: [
       'https://*.facebook.com/*',
       'https://nominatim.openstreetmap.org/*',
+      'https://maps.googleapis.com/*',
     ],
   },
 });

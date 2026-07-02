@@ -1,11 +1,17 @@
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import { MapContainer, TileLayer } from 'react-leaflet';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, getSearchCenter, setSearchCenter, getSearchRadiusKm, setSearchRadiusKm } from '@/src/db';
+import {
+  db,
+  getSearchCenter,
+  setSearchCenter,
+  getSearchRadiusKm,
+  setSearchRadiusKm,
+  DEFAULT_MAP_CENTER,
+} from '@/src/db';
 import type { SearchCenter } from '@/src/types';
 import {
   applyFilters,
-  needsReview,
   hasPosition,
   defaultFilters,
   type FilterState,
@@ -17,8 +23,6 @@ import FilterBar from './components/FilterBar';
 import LocationSearch from './components/LocationSearch';
 import DetailCard from './components/DetailCard';
 import Toolbar from './components/Toolbar';
-
-const FALLBACK_CENTER: [number, number] = [40.7128, -74.006];
 
 export default function App() {
   const listings = useLiveQuery(() => db.listings.toArray(), [], []);
@@ -49,16 +53,23 @@ export default function App() {
   }, []);
 
   const filtered = useMemo(() => applyFilters(listings, filters), [listings, filters]);
-  const reviewCount = useMemo(() => listings.filter(needsReview).length, [listings]);
 
   const placed = useMemo(() => filtered.filter(hasPosition), [filtered]);
   const unplaced = useMemo(() => filtered.filter((l) => !hasPosition(l)), [filtered]);
 
+  // Center on the centroid of all placed pins so the map opens showing
+  // everything at once, rather than on one arbitrary listing.
   const initialCenter = useMemo<[number, number]>(() => {
-    const first = listings.find(hasPosition);
-    if (!first) return FALLBACK_CENTER;
-    const o = first.overrides;
-    return [o.lat ?? first.geocode!.lat, o.lon ?? first.geocode!.lon];
+    const withPosition = listings.filter(hasPosition);
+    if (withPosition.length === 0) return DEFAULT_MAP_CENTER;
+    const sum = withPosition.reduce(
+      (acc, l) => {
+        const o = l.overrides;
+        return [acc[0] + (o.lat ?? l.geocode!.lat), acc[1] + (o.lon ?? l.geocode!.lon)];
+      },
+      [0, 0],
+    );
+    return [sum[0] / withPosition.length, sum[1] / withPosition.length];
   }, [listings]);
 
   const handleDragEnd = useCallback(async (postId: string, lat: number, lon: number) => {
@@ -88,7 +99,6 @@ export default function App() {
             filters={filters}
             onChange={setFilters}
             resultCount={filtered.length}
-            reviewCount={reviewCount}
           />
           <Sidebar
             listings={filtered}

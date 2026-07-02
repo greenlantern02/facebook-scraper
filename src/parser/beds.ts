@@ -8,11 +8,19 @@ export interface BedsResult {
 
 const NUM_WORDS: Record<string, number> = {
   studio: 0,
+  estudio: 0,
   one: 1,
   two: 2,
   three: 3,
   four: 4,
   five: 5,
+  uno: 1,
+  una: 1,
+  un: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
 };
 
 function wordToNum(w: string): number | null {
@@ -27,32 +35,36 @@ export function extractBeds(text: string): BedsResult {
   let bathrooms: FieldConfidence<number> = { value: null, confidence: 'low' };
   let isStudio: FieldConfidence<boolean> = { value: null, confidence: 'low' };
 
-  const studioMatch = text.match(/\bstudio\b/i);
+  const studioMatch = text.match(/\bstudio\b|\bestudio\b/i);
   if (studioMatch) {
     isStudio = { value: true, confidence: 'high', matchedText: studioMatch[0] };
     bedrooms = { value: 0, confidence: 'high', matchedText: studioMatch[0] };
   }
 
-  // Explicit bedrooms: "2 bedroom", "2 bed", "2br", "2bd", "two bedroom".
-  const bedRe = /\b(\d+|one|two|three|four|five)\s?(?:bed\s?rooms?|bedrooms?|beds?|br|bd|bdr)\b/i;
+  // Explicit bedrooms: "2 bedroom", "2 bed", "2br", "2bd", "two bedroom", or Spanish
+  // "2 recamaras"/"recámaras", "2 habitaciones", "2 cuartos".
+  const bedRe =
+    /\b(\d+|one|two|three|four|five|un[oa]?|dos|tres|cuatro|cinco)\s?(?:bed\s?rooms?|bedrooms?|beds?|br|bd|bdr|rec(?:[aá]maras?)?|habitaci[oó]n(?:es)?|cuartos?)\b/i;
   const bedM = text.match(bedRe);
   if (bedM) {
     const n = wordToNum(bedM[1]);
     if (n !== null) {
-      const explicit = /bed\s?room|bedroom|bed\b|beds\b/i.test(bedM[0]);
+      const explicit =
+        /bed\s?room|bedroom|bed\b|beds\b|rec(?:[aá]maras?)?\b|habitaci[oó]n(?:es)?|cuartos?/i.test(bedM[0]);
       bedrooms = { value: n, confidence: explicit ? 'high' : 'medium', matchedText: bedM[0].trim() };
       if (isStudio.value === null) isStudio = { value: false, confidence: 'medium' };
     }
   }
 
-  // Explicit bathrooms: "2 bath", "1 bathroom", "2ba".
-  const bathRe = /\b(\d+(?:\.5)?|one|two|three|four|five)\s?(?:bath\s?rooms?|bathrooms?|baths?|ba)\b/i;
+  // Explicit bathrooms: "2 bath", "1 bathroom", "2ba", or Spanish "2 baños"/"banos".
+  const bathRe =
+    /\b(\d+(?:\.5)?|one|two|three|four|five|un[oa]?|dos|tres|cuatro|cinco)\s?(?:bath\s?rooms?|bathrooms?|baths?|ba|ba[ñn]os?)\b/i;
   const bathM = text.match(bathRe);
   if (bathM) {
     const raw = bathM[1].toLowerCase();
     const n = /\d/.test(raw) ? Number.parseFloat(raw) : wordToNum(raw);
     if (n !== null && Number.isFinite(n)) {
-      const explicit = /bath\s?room|bathroom|bath\b|baths\b/i.test(bathM[0]);
+      const explicit = /bath\s?room|bathroom|bath\b|baths\b|ba[ñn]os?/i.test(bathM[0]);
       bathrooms = { value: n, confidence: explicit ? 'high' : 'medium', matchedText: bathM[0].trim() };
     }
   }

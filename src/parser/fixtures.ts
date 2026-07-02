@@ -19,6 +19,8 @@ export interface FixtureExpected {
   contact: string | null;
   petsAllowed: boolean | null;
   furnished: boolean | null;
+  /** Optional: only set on fixtures that specifically exercise the relevance filter. */
+  relevance?: boolean | null;
 }
 
 export interface Fixture {
@@ -370,6 +372,90 @@ export const FIXTURES: Fixture[] = [
       rent: 1250, rentPeriod: 'month', bedrooms: 1, bathrooms: null, isStudio: false,
       locationText: 'East Side', availableDate: '12/1', contact: null,
       petsAllowed: true, furnished: true,
+    },
+  },
+  // -------------------------------------------------------------------------
+  // Spanish (Monterrey, Mexico) fixtures.
+  // -------------------------------------------------------------------------
+  {
+    name: 'es: Av esquina con, disponible ahora, mandar mensaje',
+    text: 'Depto en renta, Av. Garza Sada, esquina con Alfonso Reyes. Renta $8,500 al mes. 2 recámaras, 1 baño. Disponible ahora. Mandar mensaje.',
+    expected: {
+      rent: 8500, rentPeriod: 'month', bedrooms: 2, bathrooms: 1, isStudio: false,
+      locationText: 'Av. Garza Sada esquina con Alfonso Reyes', availableDate: 'now', contact: 'Mandar mensaje',
+      petsAllowed: null, furnished: null, relevance: true,
+    },
+  },
+  {
+    name: 'es: colonia del valle, MXN mensuales, amueblado, mascotas',
+    text: 'Se renta departamento en Colonia Del Valle, 3 recámaras 2 baños, $12,000 MXN mensuales. Amueblado. Se aceptan mascotas. Disponible desde 8/15.',
+    expected: {
+      rent: 12000, rentPeriod: 'month', bedrooms: 3, bathrooms: 2, isStudio: false,
+      locationText: 'Colonia Del Valle', availableDate: '8/15', contact: null,
+      petsAllowed: true, furnished: true, relevance: true,
+    },
+  },
+  {
+    name: 'es: rento casa, pesos x mes, sin amueblar, no mascotas, wasap',
+    text: 'Rento casa en Cumbres, 4 habitaciones, 3 baños, $15000 pesos x mes. Sin amueblar. No se aceptan mascotas. Llamar o wasap.',
+    expected: {
+      rent: 15000, rentPeriod: 'month', bedrooms: 4, bathrooms: 3, isStudio: false,
+      locationText: 'Cumbres', availableDate: null, contact: 'wasap',
+      petsAllowed: false, furnished: false, relevance: true,
+    },
+  },
+  {
+    name: 'es: estudio, /mes, semi amueblado, cerca de',
+    text: 'Estudio en renta en San Pedro, $7,500/mes. Semi amueblado. Cerca de Cumbres. Depto pequeño ideal para una persona.',
+    expected: {
+      rent: 7500, rentPeriod: 'month', bedrooms: 0, bathrooms: null, isStudio: true,
+      locationText: 'San Pedro', availableDate: null, contact: null,
+      petsAllowed: null, furnished: true, relevance: true,
+    },
+  },
+  {
+    name: 'es-negative: furniture sale, not a rental',
+    text: 'Se vende sofá y refrigerador, poco uso, buen precio. $3,500. Interesados mandar mensaje.',
+    expected: {
+      rent: 3500, rentPeriod: 'month', bedrooms: null, bathrooms: null, isStudio: null,
+      locationText: null, availableDate: null, contact: 'mandar mensaje',
+      petsAllowed: null, furnished: null, relevance: false,
+    },
+  },
+  {
+    name: 'es-negative: house for sale, not a rental',
+    text: 'Se vende casa en Contry, 3 recámaras, 2 baños, $2,500,000 pesos. Excelente ubicación, contactar al 8112345678.',
+    expected: {
+      rent: null, rentPeriod: null, bedrooms: 3, bathrooms: 2, isStudio: false,
+      locationText: 'Contry', availableDate: null, contact: '8112345678',
+      petsAllowed: null, furnished: null, relevance: false,
+    },
+  },
+  {
+    name: 'es-negative: busco departamento (demand post, not a listing)',
+    text: 'Buenas tardes, busco departamento para 2 personas, cerca del centro.',
+    expected: {
+      rent: null, rentPeriod: null, bedrooms: null, bathrooms: null, isStudio: null,
+      locationText: null, availableDate: null, contact: null,
+      petsAllowed: null, furnished: null, relevance: false,
+    },
+  },
+  {
+    name: 'es-negative: estoy buscando departamento (demand post, even with a stated budget)',
+    text: 'Hola! Estoy buscando departamento/casa en renta para finales de Julio. Presupuesto máximo: $28,000. 2 cuartos, 2 baños.',
+    expected: {
+      rent: 28000, rentPeriod: 'month', bedrooms: 2, bathrooms: 2, isStudio: false,
+      locationText: null, availableDate: null, contact: null,
+      petsAllowed: null, furnished: null, relevance: false,
+    },
+  },
+  {
+    name: 'es: pin-emoji marks the location explicitly',
+    text: '2 recámaras, $18,000 al mes. DEPARTAMENTO AMUEBLADO EN RENTA, ZONA TEC\n📍Ubicado en Av. Revolución a:\n\n•Cerca de hospitales y plazas comerciales.',
+    expected: {
+      rent: 18000, rentPeriod: 'month', bedrooms: 2, bathrooms: null, isStudio: false,
+      locationText: 'Av. Revolución', availableDate: null, contact: null,
+      petsAllowed: null, furnished: true, relevance: true,
     },
   },
 ];

@@ -5,7 +5,7 @@ import type {
   ExtensionMessage,
   LastRunSummary,
 } from '@/src/types';
-import { db, getCityBias, setCityBias } from '@/src/db';
+import { db, getCityBias, setCityBias, getGoogleMapsApiKey, setGoogleMapsApiKey } from '@/src/db';
 import { reverseGeocode } from '@/src/geocode';
 import './App.css';
 
@@ -51,8 +51,10 @@ function App() {
   const [groupUrl, setGroupUrl] = useState('');
   const [groupUrlDetected, setGroupUrlDetected] = useState(false);
   const [cityBias, setCityBiasField] = useState('');
+  const [googleMapsApiKey, setGoogleMapsApiKeyField] = useState('');
   const [locating, setLocating] = useState(false);
   const [locateError, setLocateError] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   useEffect(() => {
     const msg: ExtensionMessage = { type: 'get-last-run-summary' };
@@ -82,6 +84,10 @@ function App() {
 
     getCityBias()
       .then((city) => setCityBiasField(city ?? ''))
+      .catch(() => {});
+
+    getGoogleMapsApiKey()
+      .then((key) => setGoogleMapsApiKeyField(key ?? ''))
       .catch(() => {});
   }, []);
 
@@ -163,6 +169,31 @@ function App() {
   async function handleSaveSettings() {
     await db.settings.put({ key: GROUP_URL_KEY, value: groupUrl.trim() });
     await setCityBias(cityBias.trim());
+    await setGoogleMapsApiKey(googleMapsApiKey.trim());
+  }
+
+  async function handleDeleteSaved() {
+    setActionMessage(null);
+    const [listingCount, rawCount] = await Promise.all([
+      db.listings.count(),
+      db.rawPosts.count(),
+    ]);
+    if (listingCount + rawCount === 0) {
+      setActionMessage('No saved listings to delete.');
+      return;
+    }
+
+    const ok = window.confirm(
+      `Delete ${listingCount} saved listing(s) and ${rawCount} raw post(s)? This cannot be undone.`,
+    );
+    if (!ok) return;
+
+    await db.transaction('rw', db.listings, db.rawPosts, async () => {
+      await db.listings.clear();
+      await db.rawPosts.clear();
+    });
+    setLastRun((prev) => (prev ? { ...prev, totalListings: 0 } : prev));
+    setActionMessage('Deleted all saved listings.');
   }
 
   const fetchDisabled = starting || (preset === 'custom' && !customDate);
@@ -248,6 +279,10 @@ function App() {
         <button type="button" className="secondary" onClick={handleOpenMap}>
           Open map
         </button>
+        <button type="button" className="secondary danger" onClick={handleDeleteSaved}>
+          Delete saved
+        </button>
+        {actionMessage && <div className="action-message">{actionMessage}</div>}
       </section>
 
       <section className="settings">
@@ -293,6 +328,21 @@ function App() {
               </button>
             </div>
             {locateError && <div className="field-error">{locateError}</div>}
+            <label className="field-label">
+              Google Maps API key (optional)
+              <span className="field-hint">
+                {' '}
+                — fallback for building names the free map (OpenStreetMap) doesn't know. Needs a
+                Places API key from Google Cloud Console.
+              </span>
+            </label>
+            <input
+              type="password"
+              className="text-input"
+              placeholder="AIza…"
+              value={googleMapsApiKey}
+              onChange={(e) => setGoogleMapsApiKeyField(e.target.value)}
+            />
             <button
               type="button"
               className="secondary"

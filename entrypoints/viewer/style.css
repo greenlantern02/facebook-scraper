@@ -101,14 +101,6 @@ input, select {
 .row-main { display: flex; gap: 0.5rem; align-items: baseline; }
 .row-rent { font-weight: 700; }
 .row-beds { color: var(--muted); font-size: 0.85rem; }
-.row-flag {
-  margin-left: auto;
-  font-size: 0.7rem;
-  background: #f59e0b;
-  color: #1c1c1e;
-  padding: 0 0.35em;
-  border-radius: 4px;
-}
 .row-loc { font-size: 0.85rem; }
 .row-age { font-size: 0.75rem; color: var(--muted); }
 .row-dist { color: var(--muted); }

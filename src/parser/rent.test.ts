@@ -37,3 +37,38 @@ describe('extractRent format handling', () => {
   it('gives low confidence for a bare inferred number', () =>
     expect(extractRent('monthly cost around 1350').rent.confidence).toBe('low'));
 });
+
+describe('extractRent Spanish (Monterrey) handling', () => {
+  it('parses "renta $8,500"', () =>
+    expect(extractRent('Depto en renta $8,500').rent.value).toBe(8500));
+  it('parses "se renta en $8,500"', () =>
+    expect(extractRent('Se renta en $8,500 zona centro').rent.value).toBe(8500));
+  it('parses "$8,500 al mes" and detects month', () => {
+    const r = extractRent('$8,500 al mes, 2 recámaras 1 baño');
+    expect(r.rent.value).toBe(8500);
+    expect(r.rentPeriod.value).toBe('month');
+  });
+  it('parses "$8,500 mensuales"', () =>
+    expect(extractRent('$8,500 mensuales').rent.value).toBe(8500));
+  it('parses "$8,500 x mes"', () =>
+    expect(extractRent('$8,500 x mes').rent.value).toBe(8500));
+  it('parses "$8500/mes"', () =>
+    expect(extractRent('$8500/mes amueblado').rent.value).toBe(8500));
+  it('parses "8,500 pesos"', () =>
+    expect(extractRent('renta 8,500 pesos').rent.value).toBe(8500));
+  it('parses "$8,500 MXN"', () =>
+    expect(extractRent('$8,500 MXN incluye agua').rent.value).toBe(8500));
+  it('parses "$8,500 mn"', () =>
+    expect(extractRent('$8,500 mn').rent.value).toBe(8500));
+  it('Spanish range "$8,500 a $9,500" picks lower bound', () =>
+    expect(extractRent('renta $8,500 a $9,500').rent.value).toBe(8500));
+  it('detects weekly period "semanal"', () =>
+    expect(extractRent('$2,000 semanal').rentPeriod.value).toBe('week'));
+  it('detects daily period "por dia"', () =>
+    expect(extractRent('$800 por dia').rentPeriod.value).toBe('day'));
+  it('realistic Monterrey post', () => {
+    const r = extractRent('Depto en renta, $8,500 al mes, 2 recámaras 1 baño, col. Del Valle');
+    expect(r.rent.value).toBe(8500);
+    expect(r.rentPeriod.value).toBe('month');
+  });
+});

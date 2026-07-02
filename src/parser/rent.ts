@@ -11,7 +11,8 @@ export interface RentResult {
 // LOWER bound. Rationale: for an apartment hunter the lower number is the
 // realistic entry price to filter/sort on, and it never over-promises budget.
 
-const RENT_KEYWORDS = /\b(rent|asking|price|budget|monthly)\b/i;
+const RENT_KEYWORDS =
+  /\b(rent|asking|price|budget|monthly|renta|rento|rentar|mensual(?:es)?|pesos|mxn)\b/i;
 
 /** Turn a raw money token ("1,200", "1.2k", "1200") into a number, or null. */
 function parseAmount(digits: string, kSuffix: boolean): number | null {
@@ -30,16 +31,18 @@ function plausibleRent(n: number): boolean {
 }
 
 function detectPeriod(text: string): FieldConfidence<RentPeriod> {
-  if (/(\/\s?wk\b|\/\s?week\b|per week|weekly|a week)/i.test(text)) {
-    const m = text.match(/(\/\s?wk\b|\/\s?week\b|per week|weekly|a week)/i);
+  if (/(\/\s?wk\b|\/\s?week\b|per week|weekly|a week|\/\s?sem\b|semanal(?:es)?|a la semana|por semana)/i.test(text)) {
+    const m = text.match(/(\/\s?wk\b|\/\s?week\b|per week|weekly|a week|\/\s?sem\b|semanal(?:es)?|a la semana|por semana)/i);
     return { value: 'week', confidence: 'high', matchedText: m?.[0]?.trim() };
   }
-  if (/(\/\s?day\b|per day|per night|nightly|a day|a night)/i.test(text)) {
-    const m = text.match(/(\/\s?day\b|per day|per night|nightly|a day|a night)/i);
+  if (/(\/\s?day\b|per day|per night|nightly|a day|a night|diari[oa]s?|al d[ií]a|por d[ií]a)/i.test(text)) {
+    const m = text.match(/(\/\s?day\b|per day|per night|nightly|a day|a night|diari[oa]s?|al d[ií]a|por d[ií]a)/i);
     return { value: 'day', confidence: 'high', matchedText: m?.[0]?.trim() };
   }
-  if (/(\/\s?mo\b|\/\s?month\b|per month|monthly|a month)/i.test(text)) {
-    const m = text.match(/(\/\s?mo\b|\/\s?month\b|per month|monthly|a month)/i);
+  if (/(\/\s?mo\b|\/\s?month\b|per month|monthly|a month|\/\s?mes\b|al\s+mes|mensuales?|x\s?mes)/i.test(text)) {
+    const m = text.match(
+      /(\/\s?mo\b|\/\s?month\b|per month|monthly|a month|\/\s?mes\b|al\s+mes|mensuales?|x\s?mes)/i,
+    );
     return { value: 'month', confidence: 'high', matchedText: m?.[0]?.trim() };
   }
   // Nothing stated: assume monthly (the overwhelmingly common case) but flag it low.
@@ -67,7 +70,7 @@ export function extractRent(text: string): RentResult {
 
   // 1. Ranges: "$1200-1400", "$1200 to $1400", "1800-2000/mo". Take lower bound.
   const rangeRe = new RegExp(
-    `(\\$)?\\s?${AMOUNT}\\s?(?:-|–|to)\\s?(\\$)?\\s?${AMOUNT}\\s?(?:/?\\s?(?:per\\s)?(mo|month|wk|week|day|night)s?\\b)?`,
+    `(\\$)?\\s?${AMOUNT}(?:\\s?[-–]\\s?|\\s+(?:to|a)\\s+)(\\$)?\\s?${AMOUNT}\\s?(?:/?\\s?(?:per\\s)?(mo|month|wk|week|day|night)s?\\b)?`,
     'gi',
   );
   for (const m of text.matchAll(rangeRe)) {
@@ -88,9 +91,10 @@ export function extractRent(text: string): RentResult {
     });
   }
 
-  // 2. Amount followed by a period suffix: "1200/mo", "1.2k/month", "1200 per month".
+  // 2. Amount followed by a period suffix: "1200/mo", "1.2k/month", "1200 per month",
+  //    or Spanish "8500/mes", "8500 al mes", "8500 mensuales", "8500 x mes".
   const periodRe = new RegExp(
-    `(\\$)?\\s?${AMOUNT}\\s?(?:/|\\s)?\\s?(?:per\\s)?(mo|month|wk|week|day|night)s?\\b`,
+    `(\\$)?\\s?${AMOUNT}\\s?(?:/|\\s)?\\s?(?:per\\s|al\\s|x\\s)?(mo|month|wk|week|day|night|mes(?:uales?)?)s?\\b`,
     'gi',
   );
   for (const m of text.matchAll(periodRe)) {
@@ -99,17 +103,26 @@ export function extractRent(text: string): RentResult {
     candidates.push({ value: val, confidence: 'high', matchedText: m[0].trim() });
   }
 
-  // 3. Dollar-sign amounts: "$1,200", "$1.2k", "$1200".
-  const dollarRe = new RegExp(`\\$\\s?${AMOUNT}`, 'gi');
+  // 3. Dollar-sign amounts: "$1,200", "$1.2k", "$1200", "$8,500 MXN", "$8,500 pesos".
+  const dollarRe = new RegExp(`\\$\\s?${AMOUNT}(?:\\s?(?:mxn|mn|pesos))?`, 'gi');
   for (const m of text.matchAll(dollarRe)) {
     const val = parseAmount(m[1], Boolean(m[2]));
     if (val === null || !plausibleRent(val)) continue;
     candidates.push({ value: val, confidence: 'high', matchedText: m[0].trim() });
   }
 
-  // 4. Rent keyword directly followed by a number: "rent: 1200", "rent is 1200".
+  // 3b. Peso/MXN amounts without a dollar sign: "8500 pesos", "8500 MXN".
+  const pesosRe = new RegExp(`${AMOUNT}\\s?(?:mxn|mn|pesos)\\b`, 'gi');
+  for (const m of text.matchAll(pesosRe)) {
+    const val = parseAmount(m[1], Boolean(m[2]));
+    if (val === null || !plausibleRent(val)) continue;
+    candidates.push({ value: val, confidence: 'high', matchedText: m[0].trim() });
+  }
+
+  // 4. Rent keyword directly followed by a number: "rent: 1200", "rent is 1200",
+  //    or Spanish "renta $8,500", "se renta en $8,500", "renta: 8500".
   const keywordRe = new RegExp(
-    `\\b(rent|asking|price|budget)\\b[:\\s]*(?:is\\s|of\\s|=\\s?)?(\\$)?\\s?${AMOUNT}`,
+    `\\b(rent|asking|price|budget|renta|rento|se\\s+renta(?:\\s+en)?)\\b[:\\s]*(?:is\\s|of\\s|en\\s|=\\s?)?(\\$)?\\s?${AMOUNT}`,
     'gi',
   );
   for (const m of text.matchAll(keywordRe)) {
@@ -120,7 +133,9 @@ export function extractRent(text: string): RentResult {
 
   // 5. Bare number, only when rent context exists nearby. Reject phone/zip shapes.
   if (RENT_KEYWORDS.test(text)) {
-    const bareRe = /(?<![\d.$-])(\d{3,5})(?![\d.-])/g;
+    // Comma is excluded on both sides too, so a slice of a large grouped
+    // number ("2,500,000") can't be mistaken for a standalone rent figure.
+    const bareRe = /(?<![\d.$,-])(\d{3,5})(?![\d.,-])/g;
     for (const m of text.matchAll(bareRe)) {
       const idx = m.index ?? 0;
       // Inside a phone number? skip.

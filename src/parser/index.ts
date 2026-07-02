@@ -3,6 +3,7 @@ import { extractRent } from './rent';
 import { extractBeds } from './beds';
 import { extractLocation } from './location';
 import { extractExtras } from './extras';
+import { classifyRelevance } from './relevance';
 
 /**
  * Pure, regex/heuristic-only parser. No network, no LLM calls.
@@ -14,6 +15,7 @@ export function parse(text: string): ParsedListing {
   const { bedrooms, bathrooms, isStudio } = extractBeds(text);
   const { locationText } = extractLocation(text);
   const { availableDate, contact, petsAllowed, furnished } = extractExtras(text);
+  const relevance = classifyRelevance(text);
 
   return {
     rent,
@@ -26,6 +28,7 @@ export function parse(text: string): ParsedListing {
     contact,
     petsAllowed,
     furnished,
+    relevance,
   };
 }
 
@@ -33,3 +36,4 @@ export { extractRent } from './rent';
 export { extractBeds } from './beds';
 export { extractLocation } from './location';
 export { extractExtras } from './extras';
+export { classifyRelevance } from './relevance';

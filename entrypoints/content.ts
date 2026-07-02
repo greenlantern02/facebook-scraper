@@ -14,6 +14,7 @@ import type {
 } from '@/src/types';
 
 const POST_MESSAGE_SOURCE = 'fb-apartments-map';
+const AUTOMATION_SOURCE = 'fb-apartments-map-automation';
 
 // Tuning knobs.
 const SCROLL_MIN_DELAY_MS = 400;
@@ -31,6 +32,22 @@ type EnvelopeMessage = {
   payload: unknown;
 };
 
+type AutomationCommand =
+  | 'ping'
+  | 'start-capture'
+  | 'cancel-capture'
+  | 'get-status'
+  | 'get-counts'
+  | 'delete-saved'
+  | 'export-data';
+
+type AutomationRequest = {
+  source: typeof AUTOMATION_SOURCE;
+  requestId?: string;
+  command: AutomationCommand;
+  settings?: CaptureSettings;
+};
+
 interface CaptureState {
   active: boolean;
   cancelled: boolean;
@@ -41,6 +58,7 @@ interface CaptureState {
   scanned: number; // distinct posts observed this run
   newListings: number; // posts forwarded this run
   graphqlPostCount: number;
+  duplicatePostCount: number;
   domFallbackEnabled: boolean;
   domObserver: MutationObserver | null;
 }
@@ -65,6 +83,96 @@ window.addEventListener('message', (event: MessageEvent) => {
     // A malformed payload must never break the capture loop.
   }
 });
+
+window.addEventListener('message', (event: MessageEvent) => {
+  if (event.source !== window) return;
+  const data = event.data as Partial<AutomationRequest> | null;
+  if (!data || data.source !== AUTOMATION_SOURCE || !data.command) return;
+  void handleAutomationRequest(data as AutomationRequest);
+});
+
+function automationRespond(
+  requestId: string | undefined,
+  ok: boolean,
+  payload: Record<string, unknown>,
+): void {
+  window.postMessage(
+    {
+      source: AUTOMATION_SOURCE,
+      type: 'response',
+      requestId,
+      ok,
+      ...payload,
+    },
+    '*',
+  );
+}
+
+function automationEvent(type: string, payload: Record<string, unknown>): void {
+  window.postMessage({ source: AUTOMATION_SOURCE, type, ...payload }, '*');
+}
+
+async function handleAutomationRequest(request: AutomationRequest): Promise<void> {
+  try {
+    switch (request.command) {
+      case 'ping':
+        automationRespond(request.requestId, true, {
+          result: { ready: true, active: state?.active ?? false, url: location.href },
+        });
+        return;
+
+      case 'get-status':
+        automationRespond(request.requestId, true, {
+          result: { active: state?.active ?? false, progress: buildProgress(false) },
+        });
+        return;
+
+      case 'get-counts': {
+        const result = await runtimeRequest<{ listings: number; rawPosts: number }>({
+          type: 'get-data-counts',
+        });
+        automationRespond(request.requestId, true, { result });
+        return;
+      }
+
+      case 'delete-saved': {
+        const result = await runtimeRequest<{
+          deletedListings: number;
+          deletedRawPosts: number;
+        }>({ type: 'delete-saved-data' });
+        automationRespond(request.requestId, true, { result });
+        return;
+      }
+
+      case 'export-data': {
+        const result = await runtimeRequest<unknown>({ type: 'get-export-data' });
+        automationRespond(request.requestId, true, { result });
+        return;
+      }
+
+      case 'cancel-capture':
+        cancelCapture();
+        automationRespond(request.requestId, true, { result: { cancelled: true } });
+        return;
+
+      case 'start-capture': {
+        if (!request.settings) {
+          throw new Error('start-capture requires settings');
+        }
+        const knownPostIds = await runtimeRequest<string[]>({ type: 'get-known-post-ids' });
+        startCapture(request.settings, knownPostIds);
+        automationRespond(request.requestId, true, {
+          result: { started: true, knownPostIds: knownPostIds.length },
+        });
+        return;
+      }
+    }
+  } catch (err) {
+    automationRespond(request.requestId, false, {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -150,6 +258,8 @@ function mapNodeToRawPost(node: Record<string, unknown>): RawPost | null {
     text,
     imageUrls,
     source: 'graphql',
+    sourceUrl: location.href,
+    sourceTitle: document.title,
   };
 }
 
@@ -164,22 +274,33 @@ function extractPostId(node: Record<string, unknown>): string | null {
   return null;
 }
 
+// Keys that lead into some OTHER story/entity's content (comments, replies,
+// related/recommended posts, ads) rather than deeper into this post's own
+// body — a message.text found past one of these is very likely to belong to
+// something other than the post being scraped, so the search doesn't follow
+// them.
+const OTHER_ENTITY_KEY_RE =
+  /^(comments?|replies|reaction|reactors|related|recommend|reference_feed_units|sponsored|ad_|feedback)/i;
+
 function extractMessageText(node: Record<string, unknown>): string | null {
   if (typeof node.message === 'string') return node.message;
   if (isPlainObject(node.message) && typeof node.message.text === 'string') {
     return node.message.text;
   }
-  // Deep search for a `message: { text }` or `text` string within the node.
-  const stack: unknown[] = [node];
+  // Breadth-first search for a `message: { text }` (or bare `text`) field,
+  // preferring matches closer to the root over deeply-nested ones — a
+  // shallow match is far more likely to be this story's own content than
+  // something buried inside a comments/related-posts subtree.
+  const queue: unknown[] = [node];
   const seen = new Set<unknown>();
-  let best: string | null = null;
-  while (stack.length) {
-    const current = stack.pop();
+  let bestText: string | null = null;
+  while (queue.length) {
+    const current = queue.shift();
     if (Array.isArray(current)) {
       for (const item of current) {
         if ((isPlainObject(item) || Array.isArray(item)) && !seen.has(item)) {
           seen.add(item);
-          stack.push(item);
+          queue.push(item);
         }
       }
       continue;
@@ -189,18 +310,19 @@ function extractMessageText(node: Record<string, unknown>): string | null {
     if (isPlainObject(msg) && typeof msg.text === 'string' && msg.text.length) {
       return msg.text;
     }
-    if (typeof current.text === 'string' && current.text.length && best === null) {
-      best = current.text;
+    if (typeof current.text === 'string' && current.text.length && bestText === null) {
+      bestText = current.text;
     }
     for (const key of Object.keys(current)) {
+      if (OTHER_ENTITY_KEY_RE.test(key)) continue;
       const child = current[key];
       if ((isPlainObject(child) || Array.isArray(child)) && !seen.has(child)) {
         seen.add(child);
-        stack.push(child);
+        queue.push(child);
       }
     }
   }
-  return best;
+  return bestText;
 }
 
 function extractActorName(node: Record<string, unknown>): string | null {
@@ -230,28 +352,44 @@ function extractPermalink(node: Record<string, unknown>): string | null {
   return url ?? null;
 }
 
-// Image objects on FB carry uri + numeric width/height. Collect those.
+// Keys under which FB nests the author/actor's avatar rather than a post
+// photo — the profile picture object has the exact same {uri, width, height}
+// shape as a real attachment image, so it has to be excluded by context, not
+// by shape alone.
+const AVATAR_KEY_RE = /profile_pic|profilepic|avatar|^icon$/i;
+
+/** Small square image = near-certainly an avatar/icon, not a listing photo. */
+function looksLikeAvatar(width: number, height: number): boolean {
+  return width === height && width <= 200;
+}
+
+// Image objects on FB carry uri + numeric width/height. Collect those, but
+// skip anything nested under an avatar-ish key (and any small square image,
+// as a fallback for when the key name doesn't match) so the author's profile
+// picture never ends up in a listing's photos.
 function extractImageUrls(node: Record<string, unknown>): string[] {
   const urls = new Set<string>();
-  const stack: unknown[] = [node];
+  const stack: { value: unknown; underAvatarKey: boolean }[] = [{ value: node, underAvatarKey: false }];
   const seen = new Set<unknown>();
   while (stack.length) {
-    const current = stack.pop();
+    const { value: current, underAvatarKey } = stack.pop()!;
     if (Array.isArray(current)) {
       for (const item of current) {
         if ((isPlainObject(item) || Array.isArray(item)) && !seen.has(item)) {
           seen.add(item);
-          stack.push(item);
+          stack.push({ value: item, underAvatarKey });
         }
       }
       continue;
     }
     if (!isPlainObject(current)) continue;
     if (
+      !underAvatarKey &&
       typeof current.uri === 'string' &&
       typeof current.width === 'number' &&
       typeof current.height === 'number' &&
-      /^https?:\/\//.test(current.uri)
+      /^https?:\/\//.test(current.uri) &&
+      !looksLikeAvatar(current.width, current.height)
     ) {
       urls.add(current.uri);
     }
@@ -259,7 +397,7 @@ function extractImageUrls(node: Record<string, unknown>): string[] {
       const child = current[key];
       if ((isPlainObject(child) || Array.isArray(child)) && !seen.has(child)) {
         seen.add(child);
-        stack.push(child);
+        stack.push({ value: child, underAvatarKey: underAvatarKey || AVATAR_KEY_RE.test(key) });
       }
     }
   }
@@ -320,20 +458,48 @@ function ingestPost(post: RawPost, kind: 'graphql' | 'dom-fallback'): void {
     }
   }
 
-  if (state.seenPostIds.has(post.postId)) return;
+  if (state.seenPostIds.has(post.postId)) {
+    state.duplicatePostCount += 1;
+    return;
+  }
   state.seenPostIds.add(post.postId);
   state.scanned += 1;
+
+  const summary = {
+    postId: post.postId,
+    kind,
+    createdTime: post.createdTime ?? 'unknown',
+    createdAt:
+      post.createdTime === null ? null : new Date(post.createdTime * 1000).toISOString(),
+    textLength: post.text.length,
+    imageCount: post.imageUrls.length,
+    permalink: post.permalink,
+    sourceUrl: post.sourceUrl,
+    textPreview: post.text.replace(/\s+/g, ' ').slice(0, 220),
+    imageUrls: post.imageUrls.slice(0, 5),
+  };
 
   // Skip posts older than the cutoff (still counted above so the scroll loop
   // notices the feed has gone past the window). DOM-fallback posts with an
   // unknown timestamp are always forwarded.
   if (post.createdTime !== null && post.createdTime < state.settings.cutoffTime) {
+    log('raw post observed but skipped by cutoff', {
+      ...summary,
+      cutoffTime: state.settings.cutoffTime,
+      cutoffAt: new Date(state.settings.cutoffTime * 1000).toISOString(),
+    });
+    void sendMessage({
+      type: 'debug-raw-post',
+      post,
+      decision: 'cutoff',
+      cutoffTime: state.settings.cutoffTime,
+    });
     emitProgress(false);
     return;
   }
 
   state.newListings += 1;
-  log(`ingested post ${post.postId} (${kind}, createdTime=${post.createdTime ?? 'unknown'})`);
+  log('raw post captured', summary);
   void sendMessage({ type: 'raw-post', post });
   emitProgress(false);
   updateOverlay();
@@ -390,6 +556,8 @@ function scrapeArticle(article: HTMLElement): void {
       text,
       imageUrls,
       source: 'dom-fallback',
+      sourceUrl: location.href,
+      sourceTitle: document.title,
     },
     'dom-fallback',
   );
@@ -620,11 +788,17 @@ function startCapture(settings: CaptureSettings, knownPostIds: string[]): void {
     scanned: 0,
     newListings: 0,
     graphqlPostCount: 0,
+    duplicatePostCount: 0,
     domFallbackEnabled: false,
     domObserver: null,
   };
   captureStartedAt = performance.now();
-  log(`capture started, cutoffTime=${settings.cutoffTime}, maxListings=${settings.maxListings}, knownPostIds=${knownPostIds.length}`);
+  log('capture started', {
+    cutoffTime: settings.cutoffTime,
+    cutoffAt: new Date(settings.cutoffTime * 1000).toISOString(),
+    maxListings: settings.maxListings,
+    knownPostIds: knownPostIds.length,
+  });
   showOverlay();
   emitProgress(false);
   void runScrollLoop();
@@ -640,7 +814,8 @@ function finishCapture(stopReason: CaptureStopReason): void {
   if (!state || !state.active) return;
   log(
     `capture finished: ${stopReason} (scanned=${state.scanned}, new=${state.newListings}, ` +
-      `graphqlPosts=${state.graphqlPostCount}, domFallback=${state.domFallbackEnabled})`,
+      `graphqlPosts=${state.graphqlPostCount}, duplicates=${state.duplicatePostCount}, ` +
+      `oldestSeen=${state.oldestSeenTime ?? 'none'}, domFallback=${state.domFallbackEnabled})`,
   );
   state.active = false;
   if (state.domObserver) {
@@ -662,7 +837,9 @@ function buildProgress(done: boolean, stopReason?: CaptureStopReason): CapturePr
 }
 
 function emitProgress(done: boolean, stopReason?: CaptureStopReason): void {
-  void sendMessage({ type: 'capture-progress', progress: buildProgress(done, stopReason) });
+  const progress = buildProgress(done, stopReason);
+  automationEvent('capture-progress', { progress });
+  void sendMessage({ type: 'capture-progress', progress });
 }
 
 async function sendMessage(message: ExtensionMessage): Promise<void> {
@@ -671,6 +848,10 @@ async function sendMessage(message: ExtensionMessage): Promise<void> {
   } catch {
     // Background may not have a listener yet during development — ignore.
   }
+}
+
+async function runtimeRequest<T>(message: ExtensionMessage): Promise<T> {
+  return (await browser.runtime.sendMessage(message)) as T;
 }
 
 // --------------------------------------------------------------------------

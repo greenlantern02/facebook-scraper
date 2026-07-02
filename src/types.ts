@@ -149,7 +149,9 @@ export type ExtensionMessage =
   | { type: 'get-export-data' }
   | { type: 'get-last-run-summary' }
   | { type: 'regeocode-all' }
-  | { type: 'regeocode-progress'; done: number; total: number };
+  | { type: 'regeocode-progress'; done: number; total: number }
+  | { type: 'reclassify-all' }
+  | { type: 'reclassify-progress'; done: number; total: number };
 
 export interface LastRunSummary {
   finishedAt: number;

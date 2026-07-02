@@ -20,13 +20,20 @@ function isListingRecord(x: unknown): x is ListingRecord {
 export default function Toolbar({ listings, onToast }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [regeocoding, setRegeocoding] = useState<{ done: number; total: number } | null>(null);
+  const [reclassifying, setReclassifying] = useState<{ done: number; total: number } | null>(null);
 
   useEffect(() => {
     const listener = (message: ExtensionMessage) => {
-      if (message.type !== 'regeocode-progress') return;
-      setRegeocoding({ done: message.done, total: message.total });
-      if (message.done >= message.total) {
-        setTimeout(() => setRegeocoding(null), 1500);
+      if (message.type === 'regeocode-progress') {
+        setRegeocoding({ done: message.done, total: message.total });
+        if (message.done >= message.total) {
+          setTimeout(() => setRegeocoding(null), 1500);
+        }
+      } else if (message.type === 'reclassify-progress') {
+        setReclassifying({ done: message.done, total: message.total });
+        if (message.done >= message.total) {
+          setTimeout(() => setReclassifying(null), 1500);
+        }
       }
     };
     browser.runtime.onMessage.addListener(listener);
@@ -80,6 +87,25 @@ export default function Toolbar({ listings, onToast }: Props) {
       await browser.runtime.sendMessage(message);
     } catch {
       onToast('Re-geocode requested (no background listener responded yet).');
+    }
+  };
+
+  const handleReclassify = async () => {
+    if (listings.length === 0) {
+      onToast('No saved listings to re-classify.');
+      return;
+    }
+    const ok = window.confirm(
+      `Re-classify all ${listings.length} saved listing(s)? Any that no longer look like a rental listing will be deleted permanently — this cannot be undone, and manual overrides do not protect a listing from deletion.`,
+    );
+    if (!ok) return;
+
+    setReclassifying({ done: 0, total: listings.length });
+    const message: ExtensionMessage = { type: 'reclassify-all' };
+    try {
+      await browser.runtime.sendMessage(message);
+    } catch {
+      onToast('Re-classify requested (no background listener responded yet).');
     }
   };
 
@@ -146,6 +172,9 @@ export default function Toolbar({ listings, onToast }: Props) {
       <button onClick={handleRefresh}>Refresh</button>
       <button onClick={handleRegeocode} disabled={regeocoding !== null}>
         {regeocoding ? `Re-geocoding… ${regeocoding.done}/${regeocoding.total}` : 'Re-geocode all'}
+      </button>
+      <button onClick={handleReclassify} disabled={reclassifying !== null}>
+        {reclassifying ? `Re-classifying… ${reclassifying.done}/${reclassifying.total}` : 'Re-classify all'}
       </button>
       <button onClick={handleExport}>Export</button>
       <button onClick={handleExportRaw}>Export raw</button>

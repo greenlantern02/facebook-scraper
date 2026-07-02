@@ -199,6 +199,30 @@ async function regeocodeAll(): Promise<void> {
   }
 }
 
+/**
+ * Re-run relevance classification over every saved listing and delete any that
+ * no longer clear the same bar `handleRawPost` enforces for new captures
+ * (`relevance.value !== true`). Destructive by design: a listing that now reads
+ * as a demand post, sale, etc. is removed from the map. Only touches
+ * db.listings — the rawPosts debug/audit table is left intact.
+ */
+async function reclassifyAll(): Promise<void> {
+  const listings = await db.listings.toArray();
+  const total = listings.length;
+
+  for (let i = 0; i < listings.length; i++) {
+    const listing = listings[i];
+    const parsed = parse(listing.rawText);
+    if (parsed.relevance.value !== true) {
+      await db.listings.delete(listing.postId);
+    }
+
+    browser.runtime
+      .sendMessage({ type: 'reclassify-progress', done: i + 1, total } as ExtensionMessage)
+      .catch(() => {});
+  }
+}
+
 async function deleteSavedData(): Promise<{ deletedListings: number; deletedRawPosts: number }> {
   const [deletedListings, deletedRawPosts] = await Promise.all([
     db.listings.count(),
@@ -417,6 +441,10 @@ export default defineBackground(() => {
 
       case 'regeocode-all':
         regeocodeAll().catch((err) => logError('background', 'regeocode-all failed', err));
+        return;
+
+      case 'reclassify-all':
+        reclassifyAll().catch((err) => logError('background', 'reclassify-all failed', err));
         return;
     }
   });
